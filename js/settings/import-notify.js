@@ -1675,7 +1675,7 @@ Object.assign(Settings, {
                 <option value="beep"         ${incomingRingSound==='beep'         ?'selected':''}>📳 ビープ</option>
                 <option value="soft"         ${incomingRingSound==='soft'         ?'selected':''}>🌙 ソフトトーン</option>
               </select>
-              <button class="btn btn-outline btn-sm" id="btn-test-incoming-ring"><i class="fas fa-play"></i></button>
+              <button class="btn btn-outline btn-sm" id="btn-test-incoming-ring" aria-label="テスト再生" title="テスト再生"><i class="fas fa-play"></i></button>
             </div>
           </div>
           <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:14px;">
@@ -1736,7 +1736,7 @@ Object.assign(Settings, {
                   <td>${makeSoundSelect(cfg.sound || item.defaultSound, 'sound-type-sel', item.key)}</td>
                   <td style="text-align:center;">
                     <button class="btn btn-outline btn-sm btn-test-sound" data-key="${item.key}"
-                      style="padding:4px 8px;font-size:11px;">
+                      style="padding:4px 8px;font-size:11px;" aria-label="テスト再生" title="テスト再生">
                       <i class="fas fa-play"></i>
                     </button>
                   </td>
@@ -2048,7 +2048,7 @@ Object.assign(Settings, {
               <button class="btn btn-outline btn-sm sched-feed-edit-btn" data-feed-id="${feedIdAttr}" style="font-size:11px;padding:4px 8px;flex-shrink:0;">
                 <i class="fas fa-edit"></i> 編集
               </button>
-              <button class="btn btn-danger btn-sm sched-feed-del-btn" data-feed-id="${feedIdAttr}" style="font-size:11px;padding:4px 8px;background:#fee2e2;color:#dc2626;border-color:#fca5a5;flex-shrink:0;">
+              <button class="btn btn-danger btn-sm sched-feed-del-btn" data-feed-id="${feedIdAttr}" style="font-size:11px;padding:4px 8px;background:#fee2e2;color:#dc2626;border-color:#fca5a5;flex-shrink:0;" aria-label="削除" title="削除">
                 <i class="fas fa-trash"></i>
               </button>
             </div>

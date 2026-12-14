@@ -127,10 +127,10 @@ Object.assign(Settings, {
         <td style="color:#718096; font-size:11px;">${UI.escapeHTML(b.bed_number)}</td>
         <td>${UI.escapeHTML(b.note || '-')}</td>
         <td>
-          <button class="btn btn-outline btn-sm btn-edit-bed" data-bed-id="${UI.escapeHTML(b.id)}">
+          <button class="btn btn-outline btn-sm btn-edit-bed" data-bed-id="${UI.escapeHTML(b.id)}" aria-label="編集" title="編集">
             <i class="fas fa-edit"></i>
           </button>
-          <button class="btn btn-danger btn-sm btn-delete-bed" data-bed-id="${UI.escapeHTML(b.id)}" style="margin-left:4px;">
+          <button class="btn btn-danger btn-sm btn-delete-bed" data-bed-id="${UI.escapeHTML(b.id)}" style="margin-left:4px;" aria-label="削除" title="削除">
             <i class="fas fa-trash"></i>
           </button>
         </td>
@@ -171,7 +171,7 @@ Object.assign(Settings, {
       <div class="modal" style="max-width:420px;">
         <div class="modal-header">
           <h2>${isNew ? '病床を追加' : '病床を編集'}</h2>
-          <button class="modal-close-btn" id="bed-form-close"><i class="fas fa-times"></i></button>
+          <button class="modal-close-btn" id="bed-form-close" aria-label="閉じる" title="閉じる"><i class="fas fa-times"></i></button>
         </div>
         <div class="modal-body">
           <div class="form-row">
@@ -870,7 +870,7 @@ Object.assign(Settings, {
           <td class="text-sm text-muted">${UI.escapeHTML(r.note || '—')}</td>
           <td>${r.is_active !== false ? '<i class="fas fa-check-circle" style="color:#16a34a"></i>' : '<i class="fas fa-times-circle" style="color:#94a3b8"></i>'}</td>
           <td>
-            <button class="btn btn-outline btn-sm btn-edit-room" data-room-id="${UI.escapeHTML(r.id)}">
+            <button class="btn btn-outline btn-sm btn-edit-room" data-room-id="${UI.escapeHTML(r.id)}" aria-label="編集" title="編集">
               <i class="fas fa-edit"></i>
             </button>
           </td>
@@ -945,7 +945,7 @@ Object.assign(Settings, {
       <div class="modal" style="max-width:560px;">
         <div class="modal-header">
           <h2>${isNew ? '検査室を追加' : '検査室を編集'}</h2>
-          <button class="modal-close-btn" id="room-form-close"><i class="fas fa-times"></i></button>
+          <button class="modal-close-btn" id="room-form-close" aria-label="閉じる" title="閉じる"><i class="fas fa-times"></i></button>
         </div>
         <div class="modal-body">
           <div class="form-row">
@@ -1086,7 +1086,7 @@ Object.assign(Settings, {
                 <td>${UI.escapeHTML(roleLabel[s.role] || s.role)}</td>
                 <td>${s.is_active !== false ? '<span style="color:#16a34a; font-weight:700;">有効</span>' : '<span style="color:#64748b; font-weight:700;">無効</span>'}</td>
                 <td>
-                  <button class="btn btn-outline btn-sm btn-edit-staff" data-staff-id="${UI.escapeHTML(s.id)}">
+                  <button class="btn btn-outline btn-sm btn-edit-staff" data-staff-id="${UI.escapeHTML(s.id)}" aria-label="編集" title="編集">
                     <i class="fas fa-edit"></i>
                   </button>
                   <button class="btn btn-outline btn-sm btn-toggle-staff" data-staff-id="${UI.escapeHTML(s.id)}" style="margin-left:4px;">
@@ -1123,7 +1123,7 @@ Object.assign(Settings, {
       <div class="modal" style="max-width:400px;">
         <div class="modal-header">
           <h2>${isNew ? 'スタッフを追加' : 'スタッフを編集'}</h2>
-          <button class="modal-close-btn" id="sf-close"><i class="fas fa-times"></i></button>
+          <button class="modal-close-btn" id="sf-close" aria-label="閉じる" title="閉じる"><i class="fas fa-times"></i></button>
         </div>
         <div class="modal-body">
           <div class="form-row">
@@ -1251,10 +1251,10 @@ Object.assign(Settings, {
                 </td>
                 <td class="text-sm text-muted">${UI.escapeHTML(w.note || '—')}</td>
                 <td>
-                  <button class="btn btn-outline btn-sm btn-edit-ward" data-ward-id="${UI.escapeHTML(w.id)}">
+                  <button class="btn btn-outline btn-sm btn-edit-ward" data-ward-id="${UI.escapeHTML(w.id)}" aria-label="編集" title="編集">
                     <i class="fas fa-edit"></i>
                   </button>
-                  <button class="btn btn-danger btn-sm btn-delete-ward" data-ward-id="${UI.escapeHTML(w.id)}" style="padding: 4px 8px; margin-left: 4px;">
+                  <button class="btn btn-danger btn-sm btn-delete-ward" data-ward-id="${UI.escapeHTML(w.id)}" style="padding: 4px 8px; margin-left: 4px;" aria-label="削除" title="削除">
                     <i class="fas fa-trash-alt"></i>
                   </button>
                 </td>
@@ -1340,7 +1340,7 @@ Object.assign(Settings, {
       <div class="modal" style="max-width:440px;">
         <div class="modal-header">
           <h2>${isNew ? '病棟を追加' : '病棟を編集'}</h2>
-          <button class="modal-close-btn" id="ward-form-close"><i class="fas fa-times"></i></button>
+          <button class="modal-close-btn" id="ward-form-close" aria-label="閉じる" title="閉じる"><i class="fas fa-times"></i></button>
         </div>
         <div class="modal-body">
           <div class="form-row">
@@ -1687,7 +1687,7 @@ Object.assign(Settings, {
           <td>${UI.escapeHTML(t.standard_duration_min)}分</td>
           <td>${t.is_active !== false ? '<i class="fas fa-check-circle" style="color:#16a34a"></i>' : '<i class="fas fa-times-circle" style="color:#94a3b8"></i>'}</td>
           <td>
-            <button class="btn btn-outline btn-sm btn-edit-exam-type" data-type-id="${UI.escapeHTML(t.id)}">
+            <button class="btn btn-outline btn-sm btn-edit-exam-type" data-type-id="${UI.escapeHTML(t.id)}" aria-label="編集" title="編集">
               <i class="fas fa-edit"></i>
             </button>
             <button class="btn btn-outline btn-sm btn-toggle-exam-type" data-type-id="${UI.escapeHTML(t.id)}" style="margin-left:4px;">
@@ -1738,7 +1738,7 @@ Object.assign(Settings, {
       <div class="modal" style="max-width:400px;">
         <div class="modal-header">
           <h2>${isNew ? '検査種別を追加' : '検査種別を編集'}</h2>
-          <button class="modal-close-btn" id="et-close"><i class="fas fa-times"></i></button>
+          <button class="modal-close-btn" id="et-close" aria-label="閉じる" title="閉じる"><i class="fas fa-times"></i></button>
         </div>
         <div class="modal-body">
           <div class="form-row">
@@ -1863,7 +1863,7 @@ Object.assign(Settings, {
           <td class="font-bold">${UI.escapeHTML(t.name)}</td>
           <td>${t.is_active !== false ? '<i class="fas fa-check-circle" style="color:#16a34a"></i>' : '<i class="fas fa-times-circle" style="color:#94a3b8"></i>'}</td>
           <td>
-            <button class="btn btn-outline btn-sm btn-edit-pickup-assistance-type" data-type-id="${UI.escapeHTML(t.id)}">
+            <button class="btn btn-outline btn-sm btn-edit-pickup-assistance-type" data-type-id="${UI.escapeHTML(t.id)}" aria-label="編集" title="編集">
               <i class="fas fa-edit"></i>
             </button>
             <button class="btn btn-outline btn-sm btn-toggle-pickup-assistance-type" data-type-id="${UI.escapeHTML(t.id)}" style="margin-left:4px;">
@@ -1913,7 +1913,7 @@ Object.assign(Settings, {
       <div class="modal" style="max-width:400px;">
         <div class="modal-header">
           <h2>${isNew ? '選択肢を追加' : '選択肢を編集'}</h2>
-          <button class="modal-close-btn" id="pat-close"><i class="fas fa-times"></i></button>
+          <button class="modal-close-btn" id="pat-close" aria-label="閉じる" title="閉じる"><i class="fas fa-times"></i></button>
         </div>
         <div class="modal-body">
           <div class="form-row">

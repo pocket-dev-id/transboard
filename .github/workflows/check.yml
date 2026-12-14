@@ -5,7 +5,7 @@ name: Check
 # 落ちるケースをリリース前に見つけるため（ubuntu だと見落とす）。
 on:
   pull_request:
-    branches: [main]
+    branches: [main, refactor/interval-import-stability]
 
 concurrency:
   group: check-${{ github.event.pull_request.number }}
@@ -30,3 +30,7 @@ jobs:
 
       - name: Run checks
         run: npm run check
+
+      - name: Check Electron layouts with synthetic data
+        timeout-minutes: 3
+        run: npm run check:layout

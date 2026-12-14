@@ -862,7 +862,7 @@ const CallPanel = {
         <div class="phone-dialog-header" style="background: #3b82f6; color: white;">
           <i class="fas fa-phone-alt"></i>
           <span>連絡方法の選択: ${targetNameHtml}</span>
-          <button class="phone-dialog-close" id="webrtc-btn-close-selection"><i class="fas fa-times"></i></button>
+          <button class="phone-dialog-close" id="webrtc-btn-close-selection" aria-label="閉じる" title="閉じる"><i class="fas fa-times"></i></button>
         </div>
         <div class="phone-dialog-body" style="padding: 16px; display:flex; flex-direction:column; gap:16px; max-height: min(560px, 78vh); overflow-y: auto;">
 

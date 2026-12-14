@@ -40,8 +40,8 @@
     <div class="header-right">
       <div id="clock" class="clock-display"></div>
       <div class="zoom-selector" style="display: flex; align-items: center; gap: 6px; font-size: 13px; margin-right: 4px;">
-        <label><i class="fas fa-search-plus"></i> 表示倍率:</label>
-        <select id="zoom-select" style="background: rgba(255,255,255,.15); border: 1px solid rgba(255,255,255,.25); color: #fff; padding: 4px 6px; border-radius: 6px; font-size: 13px; cursor: pointer; outline: none;">
+        <label for="zoom-select"><i class="fas fa-search-plus"></i> 表示倍率:</label>
+        <select id="zoom-select" aria-label="表示倍率" style="background: rgba(255,255,255,.15); border: 1px solid rgba(255,255,255,.25); color: #fff; padding: 4px 6px; border-radius: 6px; font-size: 13px; cursor: pointer; outline: none;">
           <option value="1.0">100% (標準)</option>
           <option value="1.2">120% (中)</option>
           <option value="1.5">150% (大)</option>
@@ -49,12 +49,12 @@
         </select>
       </div>
       <div class="ward-selector">
-        <label>病棟:</label>
+        <label for="ward-select">病棟:</label>
         <select id="ward-select">
           <option value="" selected disabled>病棟を登録してください</option>
         </select>
       </div>
-      <button id="btn-fullscreen" class="btn-icon" title="フルスクリーン切替">
+      <button id="btn-fullscreen" class="btn-icon" aria-label="フルスクリーン切替" title="フルスクリーン切替">
         <i class="fas fa-expand"></i>
       </button>
     </div>
@@ -147,7 +147,9 @@
               <span>患者名を表示</span>
             </label>
           </div>
-          <div id="bed-map-grid"></div>
+          <div id="bed-map-viewport" role="region" aria-label="病床マップ" tabindex="0">
+            <div id="bed-map-grid"></div>
+          </div>
         </div>
 
         <!-- 右: 優先対応一覧 -->

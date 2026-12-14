@@ -590,6 +590,13 @@ const App = {
     await this._repairLocalShareMode();
     this._applyTerminalRoleMode({ navigate: false });
  
+    // 表示倍率や病棟名によるヘッダーの折り返しに集計欄を追従させる。
+    const header = document.getElementById('app-header');
+    if (header && typeof ResizeObserver !== 'undefined') {
+      new ResizeObserver(() => {
+        document.body.style.setProperty('--app-header-height', header.offsetHeight + 'px');
+      }).observe(header);
+    }
     this._bindWindowControls();
     await this._bindCoreMonitors();
     this._bindTabSwitching();
