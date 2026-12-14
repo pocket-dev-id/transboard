@@ -43,6 +43,7 @@ function applyPatientImportReceipt(db, receipt) {
     }
   }
   recordReceipt(db, receipt.key, receipt.digest);
+  if (receipt.held) db.import_receipts[db.import_receipts.length - 1].held = true;
   if (nextManifest) db.patient_import_manifests = nextManifest.patient_import_manifests;
   return { success: true };
 }

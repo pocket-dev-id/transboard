@@ -18,11 +18,7 @@ const { readRoot, extractByBraceEnd } = require('./lib/extract-source');
 
 const source = readRoot('main.js');
 
-const fnSource = extractByBraceEnd(source, 'function applyProvisioningFile() {');
-assert(fnSource, 'applyProvisioningFile()の抽出に失敗しました(main.jsの構造が変わった可能性があります)');
-
-const receiptFnSource = extractByBraceEnd(source, 'function writeProvisioningResult(');
-assert(receiptFnSource, '取り込み結果の保存関数が必要です');
+const { createProvisioning } = require('../main-modules/provisioning');
 
 const managedFnSource = extractByBraceEnd(source, 'function isManagedDeployment() {');
 assert(managedFnSource, 'isManagedDeployment()の抽出に失敗しました');
@@ -51,6 +47,7 @@ function makeContext({ tokenResult = { success: true }, writeDbOk = true } = {})
   };
 
   const sandbox = {
+    getTerminalSecretsPath: () => path.join(state.dir, 'secrets.json'),
     console: { log() {}, warn() {}, error() {} },
     fs,
     Date,
@@ -58,15 +55,18 @@ function makeContext({ tokenResult = { success: true }, writeDbOk = true } = {})
     Number,
     String,
     PROVISIONING_RESULT_FILE: path.join(state.dir, 'provisioning-result.json'),
+    TERMINAL_ROLE_FILE: path.join(state.dir, 'terminal_role.json'),
     PROVISIONING_FILE: state.provisioningFile,
     MANAGED_DEPLOYMENT_FILE: state.managedFile,
     normalizeShareMode: (v) => (v === 'client' || v === 'child' ? 'client' : 'parent'),
     normalizeTerminalRole: (v) => (v === 'exam' ? 'exam' : 'ward'),
     writeTerminalRole(role) {
+      fs.writeFileSync(path.join(state.dir, 'terminal_role.json'), JSON.stringify(role));
       state.roleWrites.push(role);
       return { ...role, updatedAt: Date.now() };
     },
     setTerminalApiToken(token) {
+      if (tokenResult.success) fs.writeFileSync(path.join(state.dir, 'secrets.json'), 'new ciphertext');
       state.tokenWrites.push(token);
       return tokenResult;
     },
@@ -85,11 +85,8 @@ function makeContext({ tokenResult = { success: true }, writeDbOk = true } = {})
     },
   };
 
-  const ctx = vm.runInNewContext(
-    `${receiptFnSource}\n${fnSource}\n${managedFnSource}\n({ applyProvisioningFile, isManagedDeployment })`,
-    sandbox
-  );
-  return { state, ...ctx };
+  const isManagedDeployment = vm.runInNewContext(managedFnSource + '\nisManagedDeployment', sandbox);
+  return { state, isManagedDeployment, applyProvisioningFile: createProvisioning(sandbox) };
 }
 
 // makeContext()はwriteTerminalRoleをモックして「何が渡されたか」だけを見る。
@@ -108,6 +105,7 @@ function makeRealRoleContext({ tokenResult = { success: true } } = {}) {
   };
 
   const sandbox = {
+    getTerminalSecretsPath: () => path.join(state.dir, 'secrets.json'),
     console: { log() {}, warn() {}, error() {} },
     fs,
     process,
@@ -122,6 +120,7 @@ function makeRealRoleContext({ tokenResult = { success: true } } = {}) {
     normalizeShareMode: (v) => (v === 'client' || v === 'child' ? 'client' : 'parent'),
     normalizeTerminalRole: (v) => (v === 'exam' ? 'exam' : 'ward'),
     setTerminalApiToken(token) {
+      if (tokenResult.success) fs.writeFileSync(path.join(state.dir, 'secrets.json'), 'new ciphertext');
       state.tokenWrites.push(token);
       return tokenResult;
     },
@@ -134,11 +133,11 @@ function makeRealRoleContext({ tokenResult = { success: true } } = {}) {
   };
 
   const ctx = vm.runInNewContext(
-    `${safeWriteFileSource}\n${readTerminalRoleSource}\n${writeTerminalRoleSource}\n${receiptFnSource}\n${fnSource}\n`
-    + '({ applyProvisioningFile, readTerminalRole, writeTerminalRole })',
+    `${safeWriteFileSource}\n${readTerminalRoleSource}\n${writeTerminalRoleSource}\n`
+    + '({ safeWriteFile, readTerminalRole, writeTerminalRole })',
     sandbox
   );
-  return { state, ...ctx };
+  return { state, ...ctx, applyProvisioningFile: createProvisioning({ ...sandbox, ...ctx }) };
 }
 
 function writeProvisioning(state, payload) {
@@ -146,6 +145,19 @@ function writeProvisioning(state, payload) {
 }
 
 function main() {
+  {
+    const { state, applyProvisioningFile } = makeContext({ writeDbOk: false });
+    const role = path.join(state.dir, 'terminal_role.json');
+    const secret = path.join(state.dir, 'secrets.json');
+    fs.writeFileSync(role, '{"parentIp":"previous"}');
+    fs.writeFileSync(secret, 'old ciphertext');
+    writeProvisioning(state, { version: 1, shareMode: 'client', parentIp: 'new-host',
+      apiToken: 'x'.repeat(32), managed: true });
+    assert.strictEqual(applyProvisioningFile().success, false);
+    assert.strictEqual(fs.readFileSync(role, 'utf8'), '{"parentIp":"previous"}');
+    assert.strictEqual(fs.readFileSync(secret, 'utf8'), 'old ciphertext');
+    assert(!fs.existsSync(state.managedFile));
+  }
   // DB failure is never reported as complete; plaintext still removed.
   {
     const { state, applyProvisioningFile } = makeContext({ writeDbOk: false });

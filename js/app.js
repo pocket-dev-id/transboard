@@ -998,6 +998,22 @@ const App = {
         if (payload.committed === true) {
           await App.loadMasters({ silent: true });
           await App.refreshData({ force: true });
+          if (payload.heldBeds?.length) {
+            let notice = document.getElementById('patient-import-holds');
+            if (!notice) {
+              notice = document.createElement('aside');
+              notice.id = 'patient-import-holds';
+              notice.setAttribute('role', 'alert');
+              notice.style.cssText = 'position:fixed;bottom:1rem;right:1rem;z-index:9999;max-width:min(28rem,90vw);max-height:32vh;overflow:auto;background:#fff5d6;color:#422900;padding:1rem;border:2px solid #995600;border-radius:8px;overflow-wrap:anywhere';
+              document.body.appendChild(notice);
+            }
+            const close = document.createElement('button');
+            close.textContent = '確認して閉じる';
+            close.onclick = () => notice.remove();
+            const details = document.createElement('p');
+            details.textContent = payload.warning + ' 対象病床 ' + payload.heldBeds.join('、');
+            notice.replaceChildren('患者情報の更新保留（直近の警告）', details, close);
+          }
           if (payload.warning) UI.toast(payload.warning, 'warning', 10000);
           if (payload.overwrittenActiveBeds?.length) UI.toast('移送中の病床で患者情報が変更されました。移送情報を確認してください', 'warning', 12000);
           if (AppState.systemSettings?.find(s => s.id === 'notification_import_toast')?.value !== 'false') {

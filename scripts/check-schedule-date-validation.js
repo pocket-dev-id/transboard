@@ -25,7 +25,9 @@ assert(typeof buildValidatedScheduleDateMs === 'function', 'buildValidatedSchedu
 
 function isoOf(ms) {
   assert.notStrictEqual(ms, null, `parseScheduleDatetimeMsがnullを返しました(有効な日時のはずでした)`);
-  return new Date(ms).toISOString();
+  // Compare local calendar fields independently of the machine's time zone.
+  const local = new Date(ms);
+  return new Date(ms - local.getTimezoneOffset() * 60000).toISOString();
 }
 
 // ── 正常系: 引き続き解釈できること(退行防止) ──
