@@ -76,7 +76,7 @@ const Wizard = {
           <h2 style="font-weight:800; font-size:16px; display:flex; align-items:center; gap:8px;">
             <i class="fas fa-magic" style="color:var(--clr-primary);"></i> 初期機能設定ウィザード
           </h2>
-          <button class="modal-close-btn" id="wizard-x-close"><i class="fas fa-times"></i></button>
+          <button class="modal-close-btn" id="wizard-x-close" aria-label="閉じる" title="閉じる"><i class="fas fa-times"></i></button>
         </div>
 
         <div class="wiz-progress">${progressDots}</div>

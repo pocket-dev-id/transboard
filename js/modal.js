@@ -1392,7 +1392,7 @@ const PatientRegModal = {
         <div class="phone-dialog-header" style="background:#16a34a;color:#fff;">
           <i class="fas fa-user-plus"></i>
           <span>${titleText}</span>
-          <button class="phone-dialog-close" id="prm-close"><i class="fas fa-times"></i></button>
+          <button class="phone-dialog-close" id="prm-close" aria-label="閉じる" title="閉じる"><i class="fas fa-times"></i></button>
         </div>
         <div class="phone-dialog-body" style="padding:18px;display:flex;flex-direction:column;gap:12px;">
 

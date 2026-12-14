@@ -24,20 +24,14 @@ const SETTINGS_TAB_DEFS = {
   maintenance: ['fa-toolbox', 'システム保守', 'mixed', '混在'],
 };
 
-const SETTINGS_TAB_GROUPS = {
-  child: [
-    ['端末・接続', ['network', 'terminal_behavior', 'notifications', 'access_protection']],
-    ['全体共通', ['wards', 'beds', 'map', 'rooms', 'exam_types', 'pickup_assistance_types', 'staffs', 'speech_templates', 'status_customize']],
-    ['親機機能', ['import', 'schedule_feeds']],
-    ['保守', ['maintenance']],
-  ],
-  parent: [
-    ['全体共通', ['wards', 'beds', 'map', 'rooms', 'exam_types', 'pickup_assistance_types', 'staffs', 'speech_templates', 'status_customize']],
-    ['親機機能', ['import', 'schedule_feeds']],
-    ['端末・接続', ['network', 'terminal_behavior', 'notifications', 'access_protection']],
-    ['保守', ['maintenance']],
-  ],
-};
+// 適用範囲（親機・端末・全体）は従来のタブ単位で管理する。
+const SETTINGS_TAB_GROUPS = [
+  ['基本設定', ['terminal_behavior', 'notifications', 'speech_templates', 'status_customize']],
+  ['病院マスター', ['wards', 'beds', 'map', 'rooms', 'exam_types', 'pickup_assistance_types', 'staffs']],
+  ['データ連携', ['import', 'schedule_feeds']],
+  ['接続・共有', ['network']],
+  ['管理・保守', ['access_protection', 'maintenance']],
+];
 
 const SETTINGS_TAB_CATEGORIES = {
   wards: 'global', beds: 'global',
@@ -199,34 +193,48 @@ const Settings = {
   render() {
     const cont = document.getElementById('settings-content');
     if (!cont) return;
+    const groups = this._getTabGroups();
+    const current = groups.find(([, ids]) => ids.includes(this._activeTab)) || groups[0];
+    if (!current[1].includes(this._activeTab)) this._activeTab = current[1][0];
     cont.innerHTML = `
-      <div class="settings-tabs">
-        ${this._getTabGroups().map(([label, ids], idx) => `
-          ${idx ? '<span class="stab-sep"></span>' : ''}
-          <span class="stab-group-label">${label}</span>
-          ${ids.map(id => this._renderTabButton(id)).join('')}
-        `).join('')}
-      </div>
+      <nav class="settings-tabs" aria-label="設定メニュー">
+        <div class="settings-groups" role="group" aria-label="設定の分類">
+          ${groups.map(group => `
+            <button type="button" class="settings-group-btn" data-group="${group[1][0]}"
+                    aria-pressed="${group === current}" aria-controls="settings-topics">${group[0]}</button>
+          `).join('')}
+        </div>
+        <div id="settings-topics" role="group" aria-label="${current[0]}">
+          ${current[1].map(id => this._renderTabButton(id)).join('')}
+        </div>
+      </nav>
+      <div id="settings-scope"></div>
       <div id="settings-tab-body"></div>
     `;
-    cont.querySelectorAll('.settings-tab-btn').forEach(btn => {
+    cont.querySelectorAll('.settings-group-btn, .settings-tab-btn').forEach(btn => {
       btn.addEventListener('click', () => {
-        this._activeTab = btn.dataset.stab;
+        if (btn.getAttribute('aria-pressed') === 'true') return;
+        this._activeTab = btn.dataset.stab || btn.dataset.group;
+        const selector = btn.dataset.group ? '.settings-group-btn' : '.settings-tab-btn';
         this.render();
+        cont.querySelector(selector + '[aria-pressed="true"]')?.focus({ preventScroll: true });
       });
     });
     this._renderTab();
   },
 
   _getTabGroups() {
-    return isClientMode() ? SETTINGS_TAB_GROUPS.child : SETTINGS_TAB_GROUPS.parent;
+    // 子機で接続先を探しやすいよう、接続・共有を先頭に置く。
+    if (!isClientMode()) return SETTINGS_TAB_GROUPS;
+    const connection = SETTINGS_TAB_GROUPS.find(([, ids]) => ids.includes('network'));
+    return [connection, ...SETTINGS_TAB_GROUPS.filter(group => group !== connection)];
   },
 
   _renderTabButton(id) {
     const [icon, label, badgeClass, badgeLabel] = SETTINGS_TAB_DEFS[id];
     return `
-      <button class="settings-tab-btn ${this._activeTab === id ? 'active' : ''}" data-stab="${id}">
-        <i class="fas ${icon}"></i> ${label}<span class="stab-badge stab-badge--${badgeClass}">${badgeLabel}</span>
+      <button class="settings-tab-btn ${this._activeTab === id ? 'active' : ''}" type="button" data-stab="${id}" aria-pressed="${this._activeTab === id}" aria-controls="settings-tab-body">
+        <i class="fas ${icon}" aria-hidden="true"></i> ${label}<span class="stab-badge stab-badge--${badgeClass}">${badgeLabel}</span>
       </button>
     `;
   },
@@ -264,7 +272,12 @@ const Settings = {
       this[renderer](body);
     }
 
-    this._injectCategoryBanner(body);
+    // 非同期描画や再読み込みで本文が置換されても適用範囲を残す。
+    const scope = document.getElementById('settings-scope');
+    if (scope) {
+      scope.replaceChildren();
+      this._injectCategoryBanner(scope);
+    }
   },
 
   // 設定タブ種別バナーを先頭に挿入

@@ -19,14 +19,7 @@ const BedMap = {
     const ward = AppState.currentWardId;
     const beds = AppState.beds.filter(b => b.ward_id === ward);
 
-    // 同期: 患者名表示のクラスを設定 (デフォルト非表示が基準)
-    const showNames = !UI.isPatientMaskEnabled();
-    if (showNames) {
-      grid.classList.remove('hide-patient-names');
-    } else {
-      grid.classList.add('hide-patient-names');
-    }
-
+    const focusedCard = document.activeElement?.closest?.('#bed-map-grid .bed-card');
     if (beds.length === 0) {
       grid.innerHTML = UI.emptyStateHtml('病床データがありません', { icon: 'fas fa-bed' });
       return;
@@ -39,6 +32,13 @@ const BedMap = {
       this._renderGrid(grid, beds);
     } else {
       this._renderSimple(grid, beds);
+    }
+    grid.classList.toggle('hide-patient-names', UI.isPatientMaskEnabled());
+    // 再描画後も同じ病床番号にキーボードフォーカスを維持する。
+    if (focusedCard) {
+      const next = Array.from(grid.querySelectorAll('.bed-card'))
+        .find(card => card.dataset.bedId === focusedCard.dataset.bedId);
+      next?.querySelector('.bed-number')?.focus({ preventScroll: true });
     }
   },
 
@@ -81,7 +81,7 @@ const BedMap = {
 
     // グリッドを描画
     grid.className = 'bed-map-grid-layout';
-    grid.style.gridTemplateColumns = `repeat(${cols}, minmax(72px, 1fr))`;
+    grid.style.gridTemplateColumns = `repeat(${cols}, minmax(var(--bed-min-width), 1fr))`;
     grid.style.gridTemplateRows    = `repeat(${rows}, auto)`;
 
     // bedsデータへのアクセスを高速化するためにベッドマップを作成
@@ -133,7 +133,7 @@ const BedMap = {
   // ── フォールバック: シンプル一覧表示 ──
   _renderSimple(grid, beds) {
     grid.className = 'bed-map-grid-simple';
-    grid.style.gridTemplateColumns = 'repeat(auto-fill, minmax(90px, 1fr))';
+    grid.style.gridTemplateColumns = '';
     grid.style.gridTemplateRows = '';
 
     const sorted = [...beds].sort((a, b) =>
@@ -197,7 +197,7 @@ const BedMap = {
       const feedName = String(feed?.name || item?.feed_name || '本日スケジュール');
       const title = abbreviation ? `${feedName}（${abbreviation}）` : feedName;
       const abbreviationHtml = abbreviation ? `<span>${UI.escapeHTML(abbreviation)}</span>` : '';
-      return `<div class="bed-schedule-badge" data-sched-id="${UI.escapeHTML(String(item?.id || ''))}" style="background:#fff;color:${color};padding:2px 5px;border-radius:4px;font-size:9px;font-weight:600;display:inline-flex;align-items:center;gap:2px;border:1px solid ${color};margin-bottom:2px;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;" title="${UI.escapeHTML(title)}"><i class="fas fa-${icon}"></i>${abbreviationHtml}</div>`;
+      return `<div class="bed-schedule-badge" data-sched-id="${UI.escapeHTML(String(item?.id || ''))}" style="background:#fff;color:${color};padding:2px 5px;border-radius:4px;font-size:11px;font-weight:600;display:inline-flex;align-items:center;gap:2px;border:1px solid ${color};margin-bottom:2px;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;" title="${UI.escapeHTML(title)}"><i class="fas fa-${icon}"></i>${abbreviationHtml}</div>`;
     }).join('');
   },
 
@@ -294,21 +294,21 @@ const BedMap = {
 
     let icBadgeHtml = '';
     if (event && event.patient_ic_tag_id && CONFIG.DEPART_STATUSES.includes(status)) {
-      icBadgeHtml = `<div class="bed-ic-badge" style="background:#e0f2fe; color:#0369a1; padding:2px 5px; border-radius:4px; font-size:9px; font-weight:800; display:inline-flex; align-items:center; gap:2px; border: 1px solid #bae6fd; margin-bottom:2px;" title="ICカードID: ${UI.escapeHTML(event.patient_ic_tag_id)}"><i class="fas fa-id-card"></i> IC</div>`;
+      icBadgeHtml = `<div class="bed-ic-badge" style="background:#e0f2fe; color:#0369a1; padding:2px 5px; border-radius:4px; font-size:11px; font-weight:800; display:inline-flex; align-items:center; gap:2px; border: 1px solid #bae6fd; margin-bottom:2px;" title="ICカードID: ${UI.escapeHTML(event.patient_ic_tag_id)}"><i class="fas fa-id-card"></i> IC</div>`;
     }
 
     let pickupAssistHtml = '';
     if (status === 'PICKUP_REQUIRED') {
       const assistLabel = UI.pickupAssistanceLabel(event);
       if (assistLabel) {
-        pickupAssistHtml = `<div class="bed-pickup-assist-badge" style="background:#fef2f2; color:#b91c1c; padding:2px 5px; border-radius:4px; font-size:9px; font-weight:800; display:inline-flex; align-items:center; gap:2px; border: 1px solid #fecaca; margin-bottom:2px;" title="お迎えに必要なもの: ${UI.escapeHTML(assistLabel)}"><i class="fas fa-wheelchair"></i> ${UI.escapeHTML(assistLabel)}</div>`;
+        pickupAssistHtml = `<div class="bed-pickup-assist-badge" style="background:#fef2f2; color:#b91c1c; padding:2px 5px; border-radius:4px; font-size:11px; font-weight:800; display:inline-flex; align-items:center; gap:2px; border: 1px solid #fecaca; margin-bottom:2px;" title="お迎えに必要なもの: ${UI.escapeHTML(assistLabel)}"><i class="fas fa-wheelchair"></i> ${UI.escapeHTML(assistLabel)}</div>`;
       }
     }
 
     // 備考バッジ(アイコン表示のみ。全文はホバー時のtitle属性で確認する)
     let remarksHtml = '';
     if (event && event.note && CONFIG.DEPART_STATUSES.includes(status)) {
-      remarksHtml = `<div class="bed-note-badge" style="background:#fffbeb; color:#d97706; padding:2px 5px; border-radius:4px; font-size:9px; font-weight:800; display:inline-flex; align-items:center; gap:2px; border: 1px solid #fde68a; margin-bottom:2px;" title="${UI.escapeHTML(event.note)}"><i class="fas fa-sticky-note"></i> 備考</div>`;
+      remarksHtml = `<div class="bed-note-badge" style="background:#fffbeb; color:#92400e; padding:2px 5px; border-radius:4px; font-size:11px; font-weight:800; display:inline-flex; align-items:center; gap:2px; border: 1px solid #fde68a; margin-bottom:2px;" title="${UI.escapeHTML(event.note)}"><i class="fas fa-sticky-note"></i> 備考</div>`;
     }
 
     const scheduleBadgeHtml = this._renderTodayScheduleBadges(bed);
@@ -319,16 +319,16 @@ const BedMap = {
     let patientHtml = '';
     if (bed.patient_name) {
       const presenceLabel = bed.is_present ? '在床' : '不在';
-      const presenceColor = bed.is_present ? '#10b981' : '#ef4444';
+      const presenceColor = bed.is_present ? '#047857' : '#475569';
       
       const patientNameText = showNames ? UI.escapeHTML(bed.patient_name) : '＊＊＊＊';
       const patientIdText = showNames ? UI.escapeHTML(bed.patient_id || '') : '＊＊＊＊';
 
       patientHtml = `<div class="bed-patient-info" style="margin-top: 2px; border-top: 1px dashed rgba(0,0,0,0.08); padding-top: 2px;">
         <div class="bed-patient-name" title="${patientNameText}" style="font-weight:700; color:#2d3748; overflow:hidden; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; white-space:normal; word-break:break-word;">${patientNameText}</div>
-        <div class="bed-patient-meta" style="font-size:9px; color:#718096; display:flex; justify-content:space-between; align-items:center; margin-top:1px;">
+        <div class="bed-patient-meta" style="font-size:11px; color:#475569; align-items:center; margin-top:1px;">
           <span>${patientIdText}</span>
-          <span style="padding:1px 3px; border-radius:2px; font-size:8px; font-weight:800; color:#fff; background:${presenceColor};">${presenceLabel}</span>
+          <span style="padding:1px 3px; border-radius:2px; font-size:11px; font-weight:800; color:#fff; background:${presenceColor};">${presenceLabel}</span>
         </div>
       </div>`;
     } else {
@@ -340,11 +340,11 @@ const BedMap = {
     let badgeStyle = '';
     if (!event) {
       if (status === 'EMPTY') {
-        cardStyle = 'background: #f8fafc; border: 2px dashed #cbd5e0; color: #a0aec0; opacity: 0.75;';
-        badgeStyle = 'background: #edf2f7; color: #718096;';
+        cardStyle = 'background: #f8fafc; border: 2px dashed #cbd5e0; color: #64748b;';
+        badgeStyle = 'background: #edf2f7; color: #475569;';
       } else if (status === 'ABSENT') {
-        cardStyle = 'background: #fff5f5; border: 2px solid #feb2b2; color: #4a5568;';
-        badgeStyle = 'background: #fee2e2; color: #ef4444;';
+        cardStyle = 'background: #f1f5f9; border: 2px solid #94a3b8; color: #4a5568;';
+        badgeStyle = 'background: #e2e8f0; color: #334155;';
       } else if (status === 'IN_BED') {
         cardStyle = 'background: #ffffff; border: 2px solid #cbd5e0; color: #1a202c;';
         badgeStyle = 'background: #e2e8f0; color: #4a5568;';
@@ -361,11 +361,11 @@ const BedMap = {
       <div class="bed-card status-${UI.escapeHTML(status)}" data-bed-id="${UI.escapeHTML(bed.id)}" style="${cardStyle}"
            title="${UI.escapeHTML(cardTitle)}">
         ${pulseDot}
-        <div class="bed-number">${safeDisplayNo}</div>
+        <button type="button" class="bed-number" aria-label="${UI.escapeHTML(cardTitle)}の詳細">${safeDisplayNo}</button>
         <div class="bed-status-badge badge-${UI.escapeHTML(status)}" style="${badgeStyle}">${safeStatusLabel}</div>
-        ${examInfoHtml}
         ${timerHtml}
-        <div style="display:flex; gap:4px; align-items:center; flex-wrap:wrap; margin-top:2px;">
+        ${examInfoHtml}
+        <div class="bed-details">
           ${staffHtml}
           ${icBadgeHtml}
           ${pickupAssistHtml}
@@ -415,6 +415,8 @@ const BedMap = {
         match = (status === 'ABSENT');
       }
 
+      const button = card.querySelector('.bed-number');
+      if (button) button.tabIndex = match ? 0 : -1;
       if (match) {
         card.style.opacity = '1';
         card.style.pointerEvents = 'auto';

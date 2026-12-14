@@ -348,6 +348,7 @@ const UI = {
       const modal = document.createElement('div');
       modal.className = 'modal confirm-modal';
       modal.setAttribute('role', 'alertdialog');
+      modal.setAttribute('aria-label', title || message);
       modal.setAttribute('aria-modal', 'true');
 
       const body = document.createElement('div');
