@@ -27,11 +27,11 @@ function extractFunction(startMarker) {
   return snippet;
 }
 
-const archiveSrc = extractFunction('function archiveScheduleFeedFile(filePath, feed, policy, expectedHash = null) {');
-const commitSrc = extractFunction('function commitScheduleFeedImport(feed, parsedFiles) {');
+const archiveSrc = extractFunction('async function archiveScheduleFeedFile(filePath, feed, policy, expectedHash = null) {');
+const commitSrc = extractFunction('async function commitScheduleFeedImport(feed, parsedFiles) {');
 
 function makeArchiveScheduleFeedFile() {
-  const factory = new Function('fs', 'path', 'console', 'getArchiveDirectory', `${archiveSrc}\nreturn archiveScheduleFeedFile;`);
+  const factory = new Function('fs', 'path', 'console', 'getArchiveDirectory', `${extractFunction('async function pathExists(')}\n${archiveSrc}\nreturn archiveScheduleFeedFile;`);
   return factory(fs, path, console, getArchiveDirectory);
 }
 
@@ -47,7 +47,7 @@ function mkTmpDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'tb-sched-archive-'));
 }
 
-function main() {
+async function main() {
   const archiveScheduleFeedFile = makeArchiveScheduleFeedFile();
   const feed = { id: 'feed-1', name: 'テストフィード' };
 
@@ -58,7 +58,7 @@ function main() {
     const dir = mkTmpDir();
     const filePath = path.join(dir, 'a.csv');
     fs.writeFileSync(filePath, 'x');
-    const result = archiveScheduleFeedFile(filePath, feed, { action: 'skip' });
+    const result = await archiveScheduleFeedFile(filePath, feed, { action: 'skip' });
     assert.deepStrictEqual(result, { success: true, message: null }, 'skipは常に成功扱いであること');
     assert.ok(fs.existsSync(filePath), 'skipではファイルを削除・移動しないこと');
   }
@@ -68,7 +68,7 @@ function main() {
     const dir = mkTmpDir();
     const filePath = path.join(dir, 'a.csv');
     fs.writeFileSync(filePath, 'x');
-    const result = archiveScheduleFeedFile(filePath, feed, { action: 'delete' });
+    const result = await archiveScheduleFeedFile(filePath, feed, { action: 'delete' });
     assert.strictEqual(result.success, true, '削除成功時はsuccess:trueを返すこと');
     assert.ok(!fs.existsSync(filePath), 'ファイルが実際に削除されること');
   }
@@ -77,7 +77,7 @@ function main() {
   {
     const dir = mkTmpDir();
     const filePath = path.join(dir, 'does-not-exist.csv');
-    const result = archiveScheduleFeedFile(filePath, feed, { action: 'delete' });
+    const result = await archiveScheduleFeedFile(filePath, feed, { action: 'delete' });
     assert.strictEqual(result.success, false, 'BUG FIX: 削除に失敗した場合success:falseを返すこと(黙って成功扱いにしないこと)');
     assert.ok(typeof result.message === 'string' && result.message.length > 0, '失敗理由のメッセージを返すこと');
   }
@@ -89,7 +89,7 @@ function main() {
     fs.writeFileSync(filePath, 'x');
     const oldTime = new Date(Date.now() - 100 * 86400000);
     fs.utimesSync(filePath, oldTime, oldTime);
-    const result = archiveScheduleFeedFile(filePath, feed, { action: 'archive' });
+    const result = await archiveScheduleFeedFile(filePath, feed, { action: 'archive' });
     assert.strictEqual(result.success, true, 'アーカイブ成功時はsuccess:trueを返すこと');
     const archivedPath = path.join(getArchiveDirectory(dir, feed), 'a.csv');
     assert.ok(fs.existsSync(archivedPath), '取込元別のarchive配下へ実際に移動されること');
@@ -107,7 +107,7 @@ function main() {
     // 'archive' という名前の通常ファイルを先に置いておくと、mkdirSyncが
     // ディレクトリとして作成できずENOTDIR相当で失敗する
     fs.writeFileSync(path.join(dir, 'archive'), 'not a directory');
-    const result = archiveScheduleFeedFile(filePath, feed, { action: 'archive' });
+    const result = await archiveScheduleFeedFile(filePath, feed, { action: 'archive' });
     assert.strictEqual(result.success, false, 'BUG FIX: アーカイブフォルダを作成できない場合success:falseを返すこと');
     assert.ok(fs.existsSync(filePath), '移動できなかった場合、元のCSVは監視フォルダに残ること(黙って消えないこと)');
   }
@@ -117,7 +117,7 @@ function main() {
   {
     const dir = mkTmpDir();
     const filePath = path.join(dir, 'does-not-exist.csv');
-    const result = archiveScheduleFeedFile(filePath, feed, { action: 'archive' });
+    const result = await archiveScheduleFeedFile(filePath, feed, { action: 'archive' });
     assert.strictEqual(result.success, false, 'BUG FIX: 移動元のCSVが既に無い場合success:falseを返すこと');
   }
 
@@ -144,7 +144,7 @@ function main() {
   {
     const { deps } = makeCommitDeps();
     const commitScheduleFeedImport = makeCommitScheduleFeedImport(deps);
-    const result = commitScheduleFeedImport(feed, parsedFilesOk);
+    const result = await commitScheduleFeedImport(feed, parsedFilesOk);
     assert.strictEqual(result.success, true);
     assert.strictEqual(result.importedCount, 2);
     assert.strictEqual(result.archiveWarning, null, 'アーカイブが全て成功していればarchiveWarningはnullであること');
@@ -158,7 +158,7 @@ function main() {
       archiveResults: { '/watch/a.csv': { success: false, message: 'a.csvの削除に失敗しました: EACCES' } },
     });
     const commitScheduleFeedImport = makeCommitScheduleFeedImport(deps);
-    const result = commitScheduleFeedImport(feed, parsedFilesOk);
+    const result = await commitScheduleFeedImport(feed, parsedFilesOk);
     assert.strictEqual(result.success, true, '予定のDB保存自体は成功しているため、アーカイブ失敗だけでsuccess:falseにはしないこと');
     assert.strictEqual(result.importedCount, 2, '保存された予定件数はアーカイブ失敗の影響を受けないこと');
     assert.ok(getSavedItems() && getSavedItems().length === 2, '予定は実際にDBへ保存されていること(部分成功の実体)');
@@ -176,7 +176,7 @@ function main() {
       },
     });
     const commitScheduleFeedImport = makeCommitScheduleFeedImport(deps);
-    const result = commitScheduleFeedImport(feed, parsedFilesOk);
+    const result = await commitScheduleFeedImport(feed, parsedFilesOk);
     assert.strictEqual(result.success, true);
     assert.ok(result.archiveWarning.includes('a.csv失敗理由') && result.archiveWarning.includes('b.csv失敗理由'),
       '複数件アーカイブに失敗した場合、すべての理由がarchiveWarningに含まれること');
@@ -189,7 +189,7 @@ function main() {
     const { deps } = makeCommitDeps({ dbSaveSucceeds: false });
     deps.archiveScheduleFeedFile = () => { archiveCalled = true; return { success: true, message: null }; };
     const commitScheduleFeedImport = makeCommitScheduleFeedImport(deps);
-    const result = commitScheduleFeedImport(feed, parsedFilesOk);
+    const result = await commitScheduleFeedImport(feed, parsedFilesOk);
     assert.strictEqual(result.success, false, 'DB保存自体に失敗した場合はsuccess:falseのままであること');
     assert.strictEqual(archiveCalled, false, 'DB保存に失敗した場合、アーカイブ処理は呼ばれないこと(保存できていないCSVを消してしまわないこと)');
   }

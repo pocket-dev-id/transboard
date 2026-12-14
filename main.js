@@ -9,13 +9,12 @@ const { app, BrowserWindow, ipcMain, powerSaveBlocker, safeStorage, dialog } = r
 const path = require('path');
 const { Tray, Menu } = require('electron');
 const fs = require('fs');
-const chokidar = require('chokidar');
 const csv = require('csv-parser');
 const http = require('http');
 const https = require('https');
 const os = require('os');
 const crypto = require('crypto');
-const { execFileSync, execFile, spawn } = require('child_process');
+const { execFile, spawn } = require('child_process');
 const { pathToFileURL } = require('url');
 const packageMetadata = require('./package.json');
 const { createWebrtcSignalingService } = require('./main-modules/webrtc-signaling');
@@ -119,7 +118,6 @@ const EXPECTED_UPDATE_PUBLISHER_THUMBPRINT = String(
 let mainWindow;
 let tray = null;
 let isQuitting = false;
-let currentWatcher = null;
 let currentWatchDir = null;
 let nfcProcess = null;
 let nfcStdoutBuffer = '';
@@ -156,13 +154,6 @@ function handleTrusted(channel, listener) {
     }
     return listener(event, ...args);
   });
-}
-
-// chokidar v4 はglob文字列の ignored を廃止したため、監視除外を関数で判定する。
-// 「先頭がドットの隠しファイル・フォルダ」と「archiveフォルダ配下」を除外する
-// （取り込み済みCSVはarchiveへ退避されるため、再取り込みを防ぐ）。
-function isIgnoredWatchPath(p) {
-  return String(p).split(/[\\/]/).some(seg => seg.startsWith('.') || seg === 'archive');
 }
 
 // バーコードモードはキーボード入力型スキャナーを前提とし、NFCカードリーダーの
@@ -357,10 +348,7 @@ function safeWriteFile(targetPath, content) {
 
 let DB_FILE = getDBPath();
 // 監査ログ(audit_logs)は db.json から分離し、専用ファイルへ1行=1件で追記する。
-// db.audit_logsとしてメモリ上のdbオブジェクトには従来通り乗せ続けるため、
-// GET・バックアップ出力・診断画面など既存の参照箇所は無改修で動く。
-// db.jsonへは書き込まないため、毎回のwriteDB()のstringify/クローンコストから
-// audit_logs分(DB全体の数割を占めうる)が外れる。
+// 履歴は一覧・診断・バックアップ・圧縮時だけ専用ファイルから取得する。
 const AUDIT_LOG_FILE = path.join(path.dirname(DB_FILE), 'audit-log.jsonl');
 const DB_BACKUP_MIN_INTERVAL_MS = 30000;
 let dbBackupTimer = null;
@@ -522,6 +510,7 @@ const AUDIT_LOG_TARGET_FILE_BYTES = 32 * 1024 * 1024;
 // 監査ログ専用ファイルの間引き(rewriteAuditLogFile、O(n))は追記のたびではなく、
 // この閾値を超えたときだけ実行する。MAX_ENTRIESぴったりで間引くと、上限到達後は
 // 追記のたびに全件書き直しが走ってしまうため、猶予を持たせて頻度を抑える
+let auditAppendsSinceCompact = 0;
 const AUDIT_LOG_COMPACT_THRESHOLD = AUDIT_LOG_MAX_ENTRIES + 4000;
 // 在室ログの保持は bed_occupancy_retention_days（既定7日）が主軸。この件数上限は
 // 通常運用では作動しない安全弁で、最長90日設定でも現実的な回転率に対し十分な余裕がある。
@@ -847,7 +836,7 @@ function loadOrMigrateAuditLogs(embeddedAuditLogs) {
     console.log(`[AuditLog] db.json内の${embeddedAuditLogs.length}件を専用ファイルへ移行します`);
     rewriteAuditLogFile(embeddedAuditLogs);
   }
-  return loadAuditLogFile();
+  return []; // History is read explicitly for queries and exports.
 }
 
 // ローカルデータベースのメモリキャッシュ（毎リクエストごとのディスク読み込み・JSON.parseを回避）。
@@ -1263,16 +1252,17 @@ function writeDB(data) {
     const pendingAuditEntries = Array.isArray(_pendingAuditLogEntries) ? _pendingAuditLogEntries : [];
     for (const entry of pendingAuditEntries) {
       appendAuditLogFile(entry);
+      auditAppendsSinceCompact++;
     }
     if (pendingAuditEntries.length > 0 && Array.isArray(audit_logs) &&
-        (audit_logs.length > AUDIT_LOG_COMPACT_THRESHOLD || getAuditLogFileSize() > AUDIT_LOG_MAX_FILE_BYTES)) {
+        (auditAppendsSinceCompact > AUDIT_LOG_COMPACT_THRESHOLD - AUDIT_LOG_MAX_ENTRIES || getAuditLogFileSize() > AUDIT_LOG_MAX_FILE_BYTES)) {
       // 圧縮前にディスクの最新内容を読み直してマージする。共有DBフォルダ運用で
       // 他プロセスが追記済みのエントリを、このプロセスの古いメモリ状態で
       // 上書き消去してしまわないようにするため(このプロセスのメモリだけを
       // 正として丸ごと書き換えると、他プロセスの追記分がサイレントに失われる)
       const merged = mergeAuditLogEntries(audit_logs, loadAuditLogFile());
       const candidates = merged.slice(Math.max(0, merged.length - AUDIT_LOG_MAX_ENTRIES));
-      data.audit_logs = rewriteAuditLogFile(candidates) || candidates;
+      if (rewriteAuditLogFile(candidates)) auditAppendsSinceCompact = 0;
     }
 
     // 書き込み成功後にローリングバックアップを更新する
@@ -1280,12 +1270,8 @@ function writeDB(data) {
     scheduleDbBackup();
 
     // メモリキャッシュを最新の状態（復号化された形）に更新する。
-    // audit_logsはdb.json側に含めないためディープコピー対象から外し、
-    // 配列だけ複製(浅いコピー)して引き継ぐ。要素(監査ログ1件ずつ)は
-    // 生成後にミューテーションされない(appendAuditLog()が新規pushするのみ)ため、
-    // 参照共有で問題ない
     dbCache = structuredClone(dbWithoutAuditLogs);
-    dbCache.audit_logs = Array.isArray(data.audit_logs) ? data.audit_logs.slice() : [];
+    dbCache.audit_logs = [];
     dbCacheSignature = getDbFileSignature();
 
     return true;
@@ -1319,7 +1305,7 @@ function normalizeShareMode(value) {
 
 configureParentHttp({ readDbShared, getSettingRecord, normalizeShareMode });
 configureOdbc({ getMainWindow: () => mainWindow, commitPatientRows, getImportSignature: () => getPatientImportSignature(readDB()) });
-configureScheduleCsv({ isUtf8, authenticateSMBSync });
+configureScheduleCsv({ isUtf8, authenticateSmb });
 configureUpdater({
   readDB,
   writeDB,
@@ -1682,9 +1668,7 @@ function repairShareModeBeforeServerStart() {
   return roleShareMode;
 }
 
-// このプロセスが張ったSMBセッションの記録。無用な張り直し（稼働中のchokidarが
-// 掴んでいる共有を切ると、監視は生きたままイベントが二度と来ない無言故障になる）と、
-// 同一サーバーへの資格情報競合（Windowsのシステムエラー1219）を避けるために使う。
+// 同一サーバーへの重複認証・資格情報競合を避ける。
 const smbSessionRegistry = createSmbSessionRegistry();
 // 直近のsetupScheduleFeedTriggers実行で発生した資格情報の競合。UIへ返して通知する。
 let smbAuthWarnings = [];
@@ -1772,52 +1756,61 @@ function readFeedSmbCredentials(db, feed) {
 
 // SMBネットワーク共有フォルダの同期認証（Windows用）
 // credentials省略時は共通設定を使う（従来の呼び出し元はそのまま動く）。
-function authenticateSMBSync(watchPath, credentials = null) {
-  if (!watchPath || !watchPath.startsWith('\\\\')) return { skipped: true };
-  const db = readDB();
-  const cred = resolveSmbServerProfile(db, watchPath, credentials || readGlobalSmbCredentials(db));
-  if (cred.mode !== 'custom') return { skipped: true };
+const runNet = require('node:util').promisify(execFile);
+let smbTail = Promise.resolve();
+function serializeSmb(operation) {
+  const result = smbTail.then(operation);
+  smbTail = result.catch(() => {});
+  return result;
+}
+function authenticateSmb(watchPath, credentials = null) {
+  return serializeSmb(async () => {
+    if (!watchPath || !watchPath.startsWith('\\\\')) return { skipped: true };
+    const db = readDbShared();
+    const cred = resolveSmbServerProfile(db, watchPath, credentials || readGlobalSmbCredentials(db));
+    if (cred.mode !== 'custom') return { skipped: true };
 
-  const username = String(cred.username || '').trim();
-  const password = String(cred.password || '').trim();
-  if (!username || !password) return { skipped: true };
+    const username = String(cred.username || '').trim();
+    const password = String(cred.password || '').trim();
+    if (!username || !password) return { skipped: true };
 
-  const uncTarget = parseUncTarget(watchPath);
-  if (!uncTarget) return { skipped: true };
-  const targetShare = uncTarget.target;
+    const uncTarget = parseUncTarget(watchPath);
+    if (!uncTarget) return { skipped: true };
+    const targetShare = uncTarget.target;
 
-  const fingerprint = credentialFingerprint(username, password);
-  const planned = smbSessionRegistry.plan(uncTarget, fingerprint);
-  if (planned.action === 'skip') {
-    return { success: true, reused: true };
-  }
-  if (planned.action === 'conflict') {
-    console.warn(`[SMB Auth Conflict] ${planned.message}`);
-    return { success: false, conflict: true, message: planned.message };
-  }
-
-  console.log(`[SMB Auth] 同期認証中: target=${targetShare}, user=${username}`);
-
-  try {
-    // 前回起動の残骸を掃除する。同一資格情報で共有を追加するだけのときは
-    // 切断すると稼働中の監視まで巻き添えにするため、初回だけに限定する。
-    if (planned.deleteFirst) {
-      try {
-        execFileSync('net', ['use', targetShare, '/delete', '/y'], { stdio: 'ignore', timeout: 3000 });
-      } catch(e) {}
+    const fingerprint = credentialFingerprint(username, password);
+    const planned = smbSessionRegistry.plan(uncTarget, fingerprint);
+    if (planned.action === 'skip') {
+      return { success: true, reused: true };
+    }
+    if (planned.action === 'conflict') {
+      console.warn(`[SMB Auth Conflict] ${planned.message}`);
+      return { success: false, conflict: true, message: planned.message };
     }
 
-    // 新規接続セッションの作成
-    // 注: パスワードはargv要素として渡るため、実行中はローカル管理者から
-    // Win32_Process.CommandLineで見えうる（既存実装からの継承事項）。
-    execFileSync('net', ['use', targetShare, password, `/user:${username}`, '/persistent:no'], { stdio: 'ignore', timeout: 5000 });
-    smbSessionRegistry.commit(uncTarget, fingerprint);
-    console.log(`[SMB Auth Success] ネットワークパス認証成功: ${targetShare}`);
-    return { success: true };
-  } catch (err) {
-    console.error(`[SMB Auth Error] ネットワークパス認証失敗:`, err.message);
-    return { success: false, message: `ネットワークパスの認証に失敗しました: ${targetShare}` };
-  }
+    console.log(`[SMB Auth] 認証中: target=${targetShare}, user=${username}`);
+
+    try {
+      // 前回起動の残骸を掃除する。同一資格情報で共有を追加するだけのときは
+      // 切断すると稼働中の監視まで巻き添えにするため、初回だけに限定する。
+      if (planned.deleteFirst) {
+        try {
+          await runNet('net', ['use', targetShare, '/delete', '/y'], { windowsHide: true, timeout: 3000 });
+        } catch(e) {}
+      }
+
+      // 新規接続セッションの作成
+      // 注: パスワードはargv要素として渡るため、実行中はローカル管理者から
+      // Win32_Process.CommandLineで見えうる（既存実装からの継承事項）。
+      await runNet('net', ['use', targetShare, password, `/user:${username}`, '/persistent:no'], { windowsHide: true, timeout: 5000 });
+      smbSessionRegistry.commit(uncTarget, fingerprint);
+      console.log(`[SMB Auth Success] ネットワークパス認証成功: ${targetShare}`);
+      return { success: true };
+    } catch (err) {
+      console.error(`[SMB Auth Error] ネットワークパス認証失敗:`, err.code);
+      return { success: false, message: `ネットワークパスの認証に失敗しました: ${targetShare}` };
+    }
+  });
 }
 
 // 利用されなくなったサーバーのセッションを解放する。放置すると、フィード削除後に
@@ -1832,17 +1825,19 @@ function pruneUnusedSmbSessions(db) {
   (db.schedule_feeds || []).forEach(feed => {
     if (feed?.is_active && feed?.watch_dir) collect(String(feed.watch_dir).trim());
   });
-  smbSessionRegistry.prune([...activeServerKeys]).forEach(target => {
-    try {
-      execFileSync('net', ['use', target, '/delete', '/y'], { stdio: 'ignore', timeout: 3000 });
-      console.log(`[SMB Auth] 未使用のセッションを解放しました: ${target}`);
-    } catch (e) {}
+  return serializeSmb(async () => {
+    for (const target of smbSessionRegistry.prune([...activeServerKeys])) {
+      try {
+        await runNet('net', ['use', target, '/delete', '/y'], { windowsHide: true, timeout: 3000 });
+        console.log(`[SMB Auth] 未使用のセッションを解放しました: ${target}`);
+      } catch (e) {}
+    }
   });
 }
 
 // 監視フォルダパスの決定
-function resolveWatchDir() {
-  const db = readDB();
+async function resolveWatchDir() {
+  const db = readDbShared();
   const setting = db.system_settings?.find(s => s.id === 'import_directory');
   let watchPath = setting && setting.value ? setting.value.trim() : '';
   if (!watchPath) {
@@ -1851,11 +1846,12 @@ function resolveWatchDir() {
   }
 
   // UNCパスの場合のみSMBネットワーク共有フォルダの認証を実行
-  authenticateSMBSync(watchPath);
+  const auth = await authenticateSmb(watchPath);
+  if (auth?.success === false) throw Error(auth.message);
 
-  if (!fs.existsSync(watchPath)) {
+  if (!await pathExists(watchPath)) {
     try {
-      fs.mkdirSync(watchPath, { recursive: true });
+      await fs.promises.mkdir(watchPath, { recursive: true });
     } catch (err) {
       console.error(`[Watcher] フォルダの作成に失敗しました: ${watchPath}`, err);
     }
@@ -1988,38 +1984,23 @@ function createTray() {
   tray.on('double-click', showMainWindow);
 }
 
-let currentIntervalTimer = null;
 let patientScheduleJob = null;
 let scheduleFeedJobs = [];
 
 // インポート実行のトリガー設定（監視・定期タイマー）
+async function pathExists(file) {
+  try { await fs.promises.access(file); return true; }
+  catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+}
+let patientWatchGeneration = 0;
 function setupImportTrigger() {
+  const generation = ++patientWatchGeneration;
   const db = readDB();
   const schedule = getJsonSetting(db, 'import_schedule', { mode: 'interval', intervalMin: 10 });
-  if (patientScheduleJob) { patientScheduleJob.stop(); patientScheduleJob = null; }
-
-  // 既存の監視・タイマーをクリア
-  if (currentWatcher) {
-    console.log(`[Watcher] 既存のフォルダ監視を停止します: ${currentWatchDir}`);
-    currentWatcher.close();
-    currentWatcher = null;
-  }
-  if (currentIntervalTimer) {
-    console.log(`[Watcher] 既存の定期実行タイマーを停止します`);
-    clearInterval(currentIntervalTimer);
-    currentIntervalTimer = null;
-  }
-
-  // 取り込みは親機だけが行う。import_directoryは共有DBにあるため、ガードが無いと
-  // 全子機が親機と同じフォルダを監視し、取り込み後のアーカイブ/削除
-  // (archiveFile)でソースCSVを先に消してしまい、親機が取り込めなくなる。
-  // 停止処理のあとに置くことで、親機→子機へ切り替えた直後の呼び出しでも
-  // 既存の監視を確実に止めてから抜ける。
-  if (isClientTerminal(db)) {
-    console.log('[Watcher] 子機のため取り込み監視は開始しません');
-    return;
-  }
-
+  patientScheduleJob?.stop();
+  patientScheduleJob = null;
+  currentWatchDir = null;
+  if (isClientTerminal(db)) return;
   const connectionType = getSettingRecord(db, 'import_connection_type')?.value || 'csv';
   if (connectionType === 'none') return;
   if (connectionType === 'odbc') {
@@ -2029,193 +2010,117 @@ function setupImportTrigger() {
     } catch (error) { console.error('[Scheduler]', error.message); }
     return;
   }
-  const watchPath = resolveWatchDir();
-  currentWatchDir = watchPath;
-  try { patientScheduleJob = createJobScheduler(schedule, () => scanAndImportFolder(currentWatchDir)); }
-  catch (error) { console.error('[Scheduler]', error.message); return; }
-
-  if (schedule.mode === 'realtime') {
-    console.log(`[Watcher] リアルタイム監視を開始します: ${currentWatchDir}`);
-    currentWatcher = chokidar.watch(currentWatchDir, {
-      ignored: isIgnoredWatchPath,
-      depth: 0,
-      persistent: true,
-      awaitWriteFinish: {
-        stabilityThreshold: 1000,
-        pollInterval: 100
-      }
+  currentWatchDir = getSettingRecord(db, 'import_directory')?.value?.trim() || path.join(app.getPath('userData'), 'import_folder');
+  try {
+    patientScheduleJob = createJobScheduler(schedule, async () => {
+      if (generation !== patientWatchGeneration || isClientTerminal(readDbShared())) return;
+      const watchPath = await resolveWatchDir();
+      if (generation !== patientWatchGeneration) return;
+      const results = await scanAndImportFolder(watchPath);
+      return results.find(result => !result.success);
     });
-
-    const onPatientFile = (filePath) => {
-      if (path.extname(filePath).toLowerCase() === '.csv') {
-        console.log(`[Watcher] CSV追加検知: ${filePath}`);
-        importCSV(filePath).catch(err => console.error(`[Watcher] CSV取り込みエラー: ${filePath}`, err));
-      }
-    };
-    currentWatcher.on('add', onPatientFile);
-    currentWatcher.on('change', onPatientFile);
-    // chokidarはリスナー無しの'error'イベントで例外を投げ、Electronの
-    // メインプロセスごとクラッシュさせる(EMFILE・共有フォルダの瞬断・
-    // 権限変更等で発生しうる)。ログに残すだけに留め、プロセスは維持する。
-    currentWatcher.on('error', (err) => {
-      console.error(`[Watcher] フォルダ監視エラー: ${currentWatchDir}`, err);
-    });
-  }
+  } catch (error) { console.error('[Scheduler]', error.message); }
 }
 
-// フォルダ内にあるCSVをすべてスキャンしてインポート
-async function scanAndImportFolder(watchPath) {
-  if (!fs.existsSync(watchPath)) return;
-  const files = await fs.promises.readdir(watchPath);
-  {
-    await Promise.all(files.map(file => {
-      const filePath = path.join(watchPath, file);
-      try {
-        if (fs.statSync(filePath).isFile() && path.extname(file).toLowerCase() === '.csv') {
-          console.log(`[Scheduler] CSVファイルスキャン検出: ${filePath}`);
-          return importCSV(filePath).catch(err => console.error(`[Scheduler] CSV取り込みエラー: ${filePath}`, err));
-        }
-      } catch (statErr) {
-        console.warn(`[Scheduler] ファイル取得スキップ (削除済みの可能性): ${file}`);
+// Queue the complete folder job so manual and scheduled scans cannot interleave.
+let patientFileTail = Promise.resolve();
+function scanAndImportFolder(watchPath, { force = false } = {}) {
+  const generation = patientWatchGeneration;
+  const work = patientFileTail.then(async () => {
+    const checkGeneration = () => {
+      if (generation !== patientWatchGeneration || isClientTerminal(readDbShared())) {
+        throw Error('取込設定が変更されました。再度取込を実行してください。');
       }
-    }));
-  }
+    };
+    checkGeneration();
+    const entries = await fs.promises.readdir(watchPath, { withFileTypes: true });
+    const files = [];
+    for (const entry of entries) {
+      if (!entry.isFile() || entry.name.startsWith('.') || path.extname(entry.name).toLowerCase() !== '.csv') continue;
+      const file = path.join(watchPath, entry.name);
+      const stat = await fs.promises.stat(file);
+      files.push({ file, time: stat.mtimeMs, size: stat.size });
+    }
+    files.sort((a,b) => a.time - b.time || a.file.localeCompare(b.file, 'en', { numeric: true }));
+    const results = [];
+    if (files.length) await new Promise(resolve => setTimeout(resolve, 1000));
+    for (const { file, time, size } of files) {
+      const stat = await fs.promises.lstat(file);
+      checkGeneration();
+      if (!stat.isFile() || stat.mtimeMs !== time || stat.size !== size) {
+        results.push({ success: false, message: '書き込み中のCSVがあります。次回再確認します。' });
+        break;
+      }
+      const result = await importCSV(file, { force });
+      results.push(result);
+      if (!result.success) break;
+    }
+    return results;
+  });
+  patientFileTail = work.catch(() => {});
+  return work;
 }
 
 // ============================================================
 // 汎用スケジュール取り込み（schedule_feeds / schedule_items）
 // ============================================================
 
-let scheduleFeedWatchers = [];
-let scheduleFeedTimers = [];
-let scheduleFeedRetryTimer = null;
-// リアルタイム監視(chokidarの'add')でフィード単位にデバウンスするためのタイマー。
-// feed.id -> setTimeoutハンドル
-let scheduleFeedRealtimeDebounceTimers = new Map();
-// 起動時に既存CSVが複数見つかった場合や、運用者が複数ファイルをまとめて
-// 投入した場合でも、addイベントが出揃ってから1回のフォルダ走査でまとめて
-// 取り込むための待機時間
-const SCHEDULE_FEED_REALTIME_DEBOUNCE_MS = 1500;
-
+let scheduleWatchGeneration = 0;
 function setupScheduleFeedTriggers() {
-  if (scheduleFeedRetryTimer) {
-    clearTimeout(scheduleFeedRetryTimer);
-    scheduleFeedRetryTimer = null;
-  }
+  const generation = ++scheduleWatchGeneration;
   scheduleFeedJobs.forEach(job => job.stop());
   scheduleFeedJobs = [];
-  // 既存の監視・タイマーをすべて停止
-  scheduleFeedWatchers.forEach(w => { try { w.close(); } catch (e) {} });
-  scheduleFeedWatchers = [];
-  scheduleFeedTimers.forEach(t => clearInterval(t));
-  scheduleFeedTimers = [];
-  scheduleFeedRealtimeDebounceTimers.forEach(t => clearTimeout(t));
-  scheduleFeedRealtimeDebounceTimers = new Map();
-
   const db = readDB();
-
-  // 取り込みは親機だけが行う。schedule_feedsは共有DBにあるため、ガードが無いと
-  // 全子機が親機と同じフォルダを監視し、取り込み後のアーカイブ/削除
-  // (archiveScheduleFeedFile)でソースCSVを先に消してしまう。
-  // 既存の監視・タイマーを停止したあとに置く（上部の停止処理を参照）。
-  if (isClientTerminal(db)) {
-    console.log('[ScheduleFeed] 子機のためスケジュール監視は開始しません');
-    return;
-  }
-
-  const feeds = (db.schedule_feeds || []).filter(f => f.is_active && f.watch_dir);
-  let retryRequired = false;
-
-  // 使われなくなったサーバーのセッションを先に解放する
-  pruneUnusedSmbSessions(db);
-
-  // パス1: 先に全フィードの認証を済ませる。認証と監視作成を1ループで混ぜると、
-  // 後続フィードの net use がすでに稼働中のwatcherの共有を切りうるため分ける。
+  if (isClientTerminal(db)) return;
   smbAuthWarnings = [];
-  feeds.forEach(feed => {
+  pruneUnusedSmbSessions(db).catch(error => console.warn('[SMB]', error.code));
+  const feeds = (db.schedule_feeds || []).filter(f => f.is_active && f.watch_dir);
+  for (const feed of feeds) {
     const watchDir = feed.watch_dir.trim();
-    if (!watchDir.startsWith('\\\\')) return;
-    const result = authenticateSMBSync(watchDir, readFeedSmbCredentials(db, feed));
-    if (result && result.success === false) {
-      smbAuthWarnings.push({ feedId: feed.id, feedName: feed.name || '', message: result.message });
-    }
-  });
-
-  // パス2: 監視・タイマーを作成する
-  feeds.forEach(feed => {
-    const watchDir = feed.watch_dir.trim();
-    if (!fs.existsSync(watchDir)) {
-      retryRequired = true;
-      console.warn(`[ScheduleFeed] 監視フォルダが見つかりません。30秒後に再確認します: ${watchDir}`);
-      return;
-    }
-
-    const schedule = feed.schedule || { mode: 'realtime' };
-    let scheduledJob;
+    if (!watchDir) continue;
+    const schedule = feed.schedule || { mode: 'interval', intervalMin: 1 };
     try {
-      scheduledJob = createJobScheduler(schedule, () => scanAndImportScheduleFolder(watchDir, feed));
-      scheduleFeedJobs.push(scheduledJob);
-    } catch (error) { console.error('[ScheduleFeed]', error.message); return; }
-
-
-    if (schedule.mode === 'realtime') {
-      const watcher = chokidar.watch(watchDir, {
-        ignored: isIgnoredWatchPath,
-        depth: 0,
-        persistent: true,
-        awaitWriteFinish: { stabilityThreshold: 1000, pollInterval: 100 }
+      const job = createJobScheduler(schedule, async () => {
+        if (generation !== scheduleWatchGeneration) return;
+        return queueScheduleScan(watchDir, feed);
       });
-      const onScheduleFile = filePath => {
-        if (path.extname(filePath).toLowerCase() !== '.csv') return;
-        // 同じ監視フォルダに複数のCSVが立て続けに現れた場合(アプリ起動時に既存の
-        // 複数CSVをまとめて検出した場合、運用者が複数ファイルを同時に投入した場合等)、
-        // ファイル1件ごとにcommitScheduleFeedImport()を呼ぶと、それぞれの呼び出しが
-        // 「このフィードの既存アイテムを全削除してから今回のファイル分だけ追加」する
-        // ため、後から処理されたファイルが先に処理されたファイル分の予定を消してしまう。
-        // フィード単位でaddイベントをデバウンスし、一定時間イベントが来なくなってから
-        // フォルダ全体をscanAndImportScheduleFolder()でまとめて1回だけ取り込む
-        // (フォルダ走査経路がすでに使っている、複数CSVをまとめてコミットする対策を
-        // リアルタイム経路にも適用する)
-        const existingTimer = scheduleFeedRealtimeDebounceTimers.get(feed.id);
-        if (existingTimer) clearTimeout(existingTimer);
-        const debounceTimer = setTimeout(() => {
-          scheduleFeedRealtimeDebounceTimers.delete(feed.id);
-          scheduledJob.trigger();
-        }, SCHEDULE_FEED_REALTIME_DEBOUNCE_MS);
-        scheduleFeedRealtimeDebounceTimers.set(feed.id, debounceTimer);
-      };
-      watcher.on('add', onScheduleFile);
-      watcher.on('change', onScheduleFile);
-      // chokidarはリスナー無しの'error'イベントで例外を投げ、Electronの
-      // メインプロセスごとクラッシュさせる(共有フォルダの瞬断・権限変更等で
-      // 発生しうる)。ログに残すだけに留め、他フィードの監視を巻き込まない。
-      watcher.on('error', (err) => {
-        console.error(`[ScheduleFeed] フォルダ監視エラー: ${watchDir}`, err);
-      });
-      scheduleFeedWatchers.push(watcher);
-    }
-  });
-
-  console.log(`[ScheduleFeed] ${feeds.length}件のスケジュールフィード監視を設定しました`);
-  if (retryRequired) {
-    scheduleFeedRetryTimer = setTimeout(() => {
-      scheduleFeedRetryTimer = null;
-      setupScheduleFeedTriggers();
-    }, 30000);
+      scheduleFeedJobs.push(job);
+    } catch (error) { console.error('[ScheduleFeed]', error.message); }
   }
 }
 
 // 手動取り込みAPI(triggerScheduleFeedImportOnParent)がフォルダ内のCSV全件の
 // 取り込み完了を待ってから結果を返せるよう、Promiseを返す。同期例外はここで
 // 全てcatchし、setInterval等のfire-and-forgetな呼び出し元でも安全に使える
+const feedTails = new Map();
+function queueScheduleScan(watchDir, feed, options) {
+  const previous = feedTails.get(feed.id) || Promise.resolve();
+  const generation = scheduleWatchGeneration;
+  const work = previous.catch(() => {}).then(() => {
+    if (generation !== scheduleWatchGeneration || isClientTerminal(readDbShared())) {
+      return { success: false, importedCount: 0, message: '取込設定が変更されました' };
+    }
+    return scanAndImportScheduleFolder(watchDir, feed, options);
+  });
+  feedTails.set(feed.id, work);
+  return work.finally(() => {
+    if (feedTails.get(feed.id) === work) feedTails.delete(feed.id);
+  });
+}
+
 async function scanAndImportScheduleFolder(watchDir, feed, { force = false } = {}) {
   const feedSignature = fingerprint('', feed);
   // UNC監視先はセッションが切れていることがあるため都度確認する
   // （同一資格情報で接続済みならレジストリがskipするので実質無コスト）
   if (String(watchDir || '').startsWith('\\\\')) {
-    authenticateSMBSync(watchDir, readFeedSmbCredentials(readDB(), feed));
+    const auth = await authenticateSmb(watchDir, readFeedSmbCredentials(readDB(), feed));
+    smbAuthWarnings = smbAuthWarnings.filter(item => item.feedId !== feed.id);
+    if (auth?.success === false) {
+      smbAuthWarnings.push({ feedId: feed.id, feedName: feed.name || '', message: auth.message });
+      return { success: false, importedCount: 0, message: auth.message };
+    }
   }
-  if (!fs.existsSync(watchDir)) return { success: false, importedCount: 0, message: '監視フォルダが存在しません' };
+
   let files;
   try {
     files = await fs.promises.readdir(watchDir);
@@ -2228,11 +2133,15 @@ async function scanAndImportScheduleFolder(watchDir, feed, { force = false } = {
   // 確認できなかったことがログにも結果にも一切残らなかった。記録した上で
   // 他のファイルの処理は継続する
   const csvFiles = [];
+  const snapshots = new Map();
   const fileErrors = [];
   for (const file of files) {
     try {
       const filePath = path.join(watchDir, file);
-      if (fs.statSync(filePath).isFile() && path.extname(file).toLowerCase() === '.csv') {
+      if (file.startsWith('.') || path.extname(file).toLowerCase() !== '.csv') continue;
+      const stat = await fs.promises.lstat(filePath);
+      if (stat.isFile()) {
+        snapshots.set(filePath, stat);
         csvFiles.push(filePath);
       }
     } catch (e) {
@@ -2242,7 +2151,17 @@ async function scanAndImportScheduleFolder(watchDir, feed, { force = false } = {
   }
 
   let parsedFiles = [];
+  if (csvFiles.length) await new Promise(resolve => setTimeout(resolve, 1000));
   for (const filePath of csvFiles) {
+    try {
+      const before = snapshots.get(filePath);
+      const after = await fs.promises.lstat(filePath);
+      if (!after.isFile() || before.size !== after.size || before.mtimeMs !== after.mtimeMs) {
+        throw Error('CSVが書き込み中です');
+      }
+    } catch (error) {
+      return { success: false, importedCount: 0, message: error.message };
+    }
     const parsed = await parseScheduleFeedCsvFile(filePath, feed);
     parsedFiles.push({ filePath, ...parsed, receiptKey: fingerprint(path.resolve(filePath).toLowerCase(), feed.id),
       digest: parsed.contentHash ? fingerprint(parsed.contentHash, feed) : null });
@@ -2271,15 +2190,15 @@ async function scanAndImportScheduleFolder(watchDir, feed, { force = false } = {
   const remainingCleanup = [];
   const validBatch = !fileErrors.length && parsedFiles.length && parsedFiles.every(p => p.success && !p.invalidRowCount);
   const cleanupWarnings = [];
-  const retryCleanup = files => {
+  const retryCleanup = async files => {
     for (const p of files) {
-      const result = archiveScheduleFeedFile(p.filePath, feed, policy, p.contentHash);
+      const result = await archiveScheduleFeedFile(p.filePath, feed, policy, p.contentHash);
       if (!result.success) { cleanupWarnings.push(result.message); remainingCleanup.push(p); }
     }
   };
   if (!force && validBatch) {
     if (hasReceipt(receiptDb, batchKey, batchDigest) || (policy.action !== 'skip' && parsedFiles.every(known))) {
-      retryCleanup(parsedFiles);
+      await retryCleanup(parsedFiles);
       if (policy.action !== 'skip' && manifest.size) {
         const progress = readDB();
         const before = JSON.stringify(progress.schedule_import_manifests);
@@ -2292,9 +2211,14 @@ async function scanAndImportScheduleFolder(watchDir, feed, { force = false } = {
     }
     // Pending cleanup belongs to an earlier export, not the fresh snapshot.
     if (policy.action !== 'skip') {
-      retryCleanup(parsedFiles.filter(known));
+      await retryCleanup(parsedFiles.filter(known));
       parsedFiles = parsedFiles.filter(p => !known(p));
     }
+  }
+  const verified = readDB();
+  const latestFeed = (verified.schedule_feeds || []).find(f => f.id === feed.id);
+  if (isClientTerminal(verified) || !latestFeed || fingerprint('', latestFeed) !== feedSignature) {
+    return { success: false, importedCount: 0, message: '取込設定が変更されたため中止しました' };
   }
   if (validBatch && parsedFiles.length) {
     parsedFiles[0].batchReceipt = {key:batchKey,digest:batchDigest};
@@ -2308,7 +2232,7 @@ async function scanAndImportScheduleFolder(watchDir, feed, { force = false } = {
   // A full replacement is safe only when the entire directory was readable.
   const result = fileErrors.length
     ? { success: false, importedCount: 0, message: '全件の検証に失敗したため、既存予定と原本を保持しました。' }
-    : commitScheduleFeedImport(feed, parsedFiles);
+    : await commitScheduleFeedImport(feed, parsedFiles);
   const overallSuccess = result.success && fileErrors.length === 0;
   // アーカイブ/削除の失敗(result.archiveWarning)は予定の保存自体には
   // 影響しないため overallSuccess は変えないが、「保存はできたが元CSVの
@@ -2333,11 +2257,18 @@ async function scanAndImportScheduleFolder(watchDir, feed, { force = false } = {
   return { success: true, importedCount: result.importedCount, message: combinedMessage || null };
 }
 
-function parseScheduleFeedCsvFile(filePath, feed) {
+async function parseScheduleFeedCsvFile(filePath, feed) {
+  let buffer;
+  try {
+    const before = await assertCsvFileSize(filePath);
+    buffer = await fs.promises.readFile(filePath);
+    const after = await fs.promises.stat(filePath);
+    if (before.size !== buffer.length || before.mtimeMs !== after.mtimeMs || after.size !== before.size) throw Error('読込中にCSVが変更されました');
+  } catch (error) {
+    return { success: false, items: [], rowCount: 0, message: error.message, encoding: null };
+  }
   return new Promise(resolve => {
     try {
-      assertCsvFileSize(filePath);
-      const buffer = fs.readFileSync(filePath);
       const { text: decodedText, encoding } = decodeScheduleCsvBuffer(buffer, feed.encoding);
 
       const mapping = feed.mapping || {};
@@ -2410,7 +2341,7 @@ function parseScheduleFeedCsvFile(filePath, feed) {
 // 先行ファイル分が消えてしまい、取り込み件数の集計とDBの実際の中身が
 // 食い違うバグがあった。既存アイテムの置換は、渡された全ファイル分をまとめて
 // 1回だけ行う
-function commitScheduleFeedImport(feed, parsedFiles) {
+async function commitScheduleFeedImport(feed, parsedFiles) {
   if (parsedFiles.some(p => !p.success || p.invalidRowCount > 0)) {
     return { success: false, importedCount: 0, message: '読み込みまたは日時の検証に失敗したため、既存予定と原本を保持しました。' };
   }
@@ -2460,13 +2391,13 @@ function commitScheduleFeedImport(feed, parsedFiles) {
   // APIの戻り値へ「部分成功」として反映できるようにする
   const archiveFailures = [];
   const pendingOriginals = [...(succeeded[0]?.cleanupManifest?.files || [])];
-  succeeded.forEach(p => {
-    const archiveResult = archiveScheduleFeedFile(p.filePath, feed, policy, p.contentHash);
+  for (const p of succeeded) {
+    const archiveResult = await archiveScheduleFeedFile(p.filePath, feed, policy, p.contentHash);
     if (archiveResult && archiveResult.success === false) {
       archiveFailures.push(archiveResult.message);
       pendingOriginals.push(p);
     }
-  });
+  }
   if (succeeded[0]?.cleanupManifest) {
     const latest = readDB();
     if (!recordScheduleManifest(latest, feed.id, succeeded[0].cleanupManifest.signature, pendingOriginals) || !writeDB(latest)) {
@@ -2501,20 +2432,20 @@ function notifyScheduleImported(feed, fileName, { success, count, message }) {
 // インターバル/時刻指定モードで同じCSVを繰り返し取り込んでしまっていた。
 // 呼び出し元がログ・通知・手動取り込みAPIの戻り値へ反映できるよう、
 // 成否をそのまま返す
-function archiveScheduleFeedFile(filePath, feed, policy, expectedHash = null) {
+async function archiveScheduleFeedFile(filePath, feed, policy, expectedHash = null) {
   const baseName = path.basename(filePath);
   if (policy.action === 'skip') return { success: true, message: null };
   if (expectedHash) {
     try {
-      assertCsvFileSize(filePath);
-      if (crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex') !== expectedHash) {
+      await assertCsvFileSize(filePath);
+      if (crypto.createHash('sha256').update(await fs.promises.readFile(filePath)).digest('hex') !== expectedHash) {
         return { success: false, message: `${baseName}が処理中に変更されたため、原本を残しました` };
       }
     } catch (error) { return { success: false, message: `${baseName}の原本確認に失敗しました: ${error.message}` }; }
   }
   if (policy.action === 'delete') {
     try {
-      fs.unlinkSync(filePath);
+      await fs.promises.unlink(filePath);
       return { success: true, message: null };
     } catch (e) {
       const message = `${baseName}の削除に失敗しました: ${e.message}`;
@@ -2525,7 +2456,7 @@ function archiveScheduleFeedFile(filePath, feed, policy, expectedHash = null) {
   // archive
   const archiveDir = getArchiveDirectory(path.dirname(filePath), feed);
   try {
-    fs.mkdirSync(archiveDir, { recursive: true });
+    await fs.promises.mkdir(archiveDir, { recursive: true });
   } catch (e) {
     const message = `${baseName}のアーカイブフォルダ作成に失敗しました: ${e.message}`;
     console.error(`[ScheduleFeed] "${feed.name}" ${message}`);
@@ -2534,19 +2465,19 @@ function archiveScheduleFeedFile(filePath, feed, policy, expectedHash = null) {
   const ext = path.extname(baseName);
   const stem = path.basename(baseName, ext);
   let destPath = path.join(archiveDir, baseName);
-  if (fs.existsSync(destPath)) {
-    const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-    destPath = path.join(archiveDir, `${stem}_${ts}${ext}`);
-    let suffix = 1;
-    while (fs.existsSync(destPath)) destPath = path.join(archiveDir, `${stem}_${ts}_${suffix++}${ext}`);
-  }
   try {
+    if (await pathExists(destPath)) {
+      const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      destPath = path.join(archiveDir, `${stem}_${ts}${ext}`);
+      let suffix = 1;
+      while (await pathExists(destPath)) destPath = path.join(archiveDir, `${stem}_${ts}_${suffix++}${ext}`);
+    }
     // Start retention at successful processing, even for an old source CSV.
     // If timestamps cannot be set, keep the original rather than archive a
     // file which the next cleanup could immediately delete.
     const archivedAt = new Date();
-    fs.utimesSync(filePath, archivedAt, archivedAt);
-    fs.renameSync(filePath, destPath);
+    await fs.promises.utimes(filePath, archivedAt, archivedAt);
+    await fs.promises.rename(filePath, destPath);
     return { success: true, message: null };
   } catch (e) {
     const message = `${baseName}のアーカイブへの移動に失敗しました: ${e.message}`;
@@ -2641,8 +2572,10 @@ async function importCSV(filePath, { force = false } = {}) {
   try {
     const dbAtStart = readDB();
     if (isClientTerminal(dbAtStart)) throw Error('患者取込は親機でのみ実行できます');
-    assertCsvFileSize(filePath);
+    const before = await assertCsvFileSize(filePath);
     const buffer = await fs.promises.readFile(filePath);
+    const after = await fs.promises.stat(filePath);
+    if (before.size !== buffer.length || before.mtimeMs !== after.mtimeMs || after.size !== before.size) throw Error('読込中にCSVが変更されました');
     const current = readDB();
     if (isClientTerminal(current) || getPatientImportSignature(current) !== getPatientImportSignature(dbAtStart)) {
       throw Error('取り込み設定が変更されたため中止しました。原本を残します');
@@ -2657,7 +2590,7 @@ async function importCSV(filePath, { force = false } = {}) {
     if (!force && (hasReceipt(dbAtStart, receiptKey, digest) || (policy.action === 'skip' && durableReceipt))) {
       if (policy.action === 'skip') return { success: true, count: 0, skipped: true };
       const held = dbAtStart.import_receipts?.some(r => r.key === receiptKey && r.digest === digest && r.held);
-      const cleanup = archiveScheduleFeedFile(filePath, { name: '患者取込' },
+      const cleanup = await archiveScheduleFeedFile(filePath, { name: '患者取込' },
         held && policy.action === 'delete' ? { ...policy, action: 'archive' } : policy,
         crypto.createHash('sha256').update(buffer).digest('hex'));
       return { success: true, count: 0, skipped: true, warning: cleanup.success ? '' : cleanup.message };
@@ -2688,7 +2621,7 @@ async function importCSV(filePath, { force = false } = {}) {
     // Only a successful DB commit permits original-file cleanup.
     const cleanupPolicy = (result.heldCount || result.duplicateCount) && policy.action === 'delete'
       ? { ...policy, action: 'archive' } : policy;
-    const archived = archiveScheduleFeedFile(filePath, { name: '患者取込' }, cleanupPolicy, crypto.createHash('sha256').update(buffer).digest('hex'));
+    const archived = await archiveScheduleFeedFile(filePath, { name: '患者取込' }, cleanupPolicy, crypto.createHash('sha256').update(buffer).digest('hex'));
     if (!archived.success) result.warning = [result.warning, archived.message].filter(Boolean).join(' ');
     mainWindow?.webContents.send('data-imported', { committed: true, fileName: path.basename(filePath), ...result });
     return result;
@@ -2770,14 +2703,14 @@ function getConfiguredSmbServerKeys(db) {
   return keys;
 }
 
-function validateWatchDirectoryOnParent(newPath, { isExternal = false } = {}) {
+async function validateWatchDirectoryOnParent(newPath, { isExternal = false } = {}) {
   const resolved = newPath && newPath.trim()
     ? newPath.trim()
     : path.join(app.getPath('userData'), 'import_folder');
 
   // 子機からの要求で、まだ設定されていないサーバーのUNCパスが来た場合は拒否する。
   // ここを通すと、子機が指定した任意のホストへ親機が保存済みのSMB資格情報で
-  // net use しに行き（authenticateSMBSync）、さらに mkdirSync まで実行してしまう。
+  // net use しに行き（authenticateSmb）、さらに mkdirSync まで実行してしまう。
   // 設定済みのフィード/監視先だけを触るという schedule-feed-headers と同じ方針。
   if (isExternal) {
     const target = parseUncTarget(resolved);
@@ -2790,11 +2723,12 @@ function validateWatchDirectoryOnParent(newPath, { isExternal = false } = {}) {
   }
 
   // UNCパスの場合のみSMBネットワーク共有フォルダの認証を実行
-  authenticateSMBSync(resolved);
+  const auth = await authenticateSmb(resolved);
+  if (auth?.success === false) return auth;
 
-  if (!fs.existsSync(resolved)) {
+  if (!await pathExists(resolved).catch(() => true)) {
     try {
-      fs.mkdirSync(resolved, { recursive: true });
+      await fs.promises.mkdir(resolved, { recursive: true });
     } catch (err) {
       console.error(`[Watcher] フォルダの自動作成失敗:`, err);
       return { success: false, message: `監視フォルダを作成できません: ${err.message}` };
@@ -2802,12 +2736,12 @@ function validateWatchDirectoryOnParent(newPath, { isExternal = false } = {}) {
   }
 
   try {
-    if (!fs.statSync(resolved).isDirectory()) {
+    if (!(await fs.promises.stat(resolved)).isDirectory()) {
       return { success: false, message: '指定された監視先はフォルダではありません。' };
     }
     // 保存時点で一覧を取得できることまで確認し、「保存成功後に手動スキャンだけ失敗」
     // する状態を防ぐ。UNC切断・権限不足もここで利用者へ返す。
-    fs.readdirSync(resolved);
+    await fs.promises.readdir(resolved);
     approvedCsvHeaderFolders.add(normalizeLocalFolderPath(resolved));
   } catch (err) {
     console.error('[Watcher] 監視フォルダを開けません:', err);
@@ -2817,8 +2751,8 @@ function validateWatchDirectoryOnParent(newPath, { isExternal = false } = {}) {
   return { success: true, path: resolved };
 }
 
-function updateWatchDirectoryOnParent(newPath, { isExternal = false } = {}) {
-  const validation = validateWatchDirectoryOnParent(newPath, { isExternal });
+async function updateWatchDirectoryOnParent(newPath, { isExternal = false } = {}) {
+  const validation = await validateWatchDirectoryOnParent(newPath, { isExternal });
   if (!validation.success) return validation;
   setupImportTrigger();
   setupScheduleFeedTriggers();
@@ -2839,23 +2773,16 @@ handleTrusted('stop-parent-server', () => {
 });
 
 async function triggerManualImportOnParent() {
-  const watchPath = resolveWatchDir();
-  if (!fs.existsSync(watchPath)) {
-    return { success: false, message: '監視フォルダが存在しません。' };
-  }
   try {
-    const files = fs.readdirSync(watchPath);
-    const csvFiles = files.filter(file => {
-      const filePath = path.join(watchPath, file);
-      return fs.statSync(filePath).isFile() && path.extname(file).toLowerCase() === '.csv';
-    });
-    if (csvFiles.length === 0) {
-      return { success: true, count: 0, message: '監視フォルダに未処理のCSVファイルはありません。' };
-    }
-    const results = await Promise.all(csvFiles.map(file => importCSV(path.join(watchPath, file), {force:true})));
+    const generation = patientWatchGeneration;
+    if (isClientTerminal(readDbShared())) return { success: false, message: '親機から実行してください' };
+    const watchPath = await resolveWatchDir();
+    if (generation !== patientWatchGeneration) throw Error('取込設定が変更されました');
+    const results = await scanAndImportFolder(watchPath, { force: true });
+    if (!results.length) return { success: true, count: 0, message: '未処理のCSVファイルはありません。' };
     const failed = results.filter(result => !result?.success);
     return { success: failed.length === 0, count: results.filter(result => result?.success).length,
-      message: failed.length ? `${failed.length}件の取込が失敗しました: ${failed[0]?.message || ''}` : `${csvFiles.length}件のCSV保存が完了しました。` };
+      message: failed.length ? `${failed.length}件の取込が失敗し、後続を停止しました: ${failed[0]?.message || ''}` : `${results.length}件のCSV保存が完了しました。` };
 
   } catch (err) {
     console.error('[Manual Import] エラー:', err);
@@ -3197,7 +3124,7 @@ async function processDbRequest(method, url, bodyStr, isExternal = false, apiTok
     db[table] = [];
   }
 
-  const list = db[table] || [];
+  const list = table === 'audit_logs' ? loadAuditLogFile() : (db[table] || []);
 
   if (method === 'GET') {
     if (table === 'transfer_events' && id === 'ward-status') {
@@ -4073,17 +4000,17 @@ async function triggerScheduleFeedImportOnParent(feedId) {
   if (!feed) return { success: false, message: 'フィードが見つかりません' };
   if (!feed.watch_dir) return { success: false, message: '監視フォルダが存在しません' };
   // 認証に失敗した場合は「フォルダが存在しません」ではなく実際の理由を返す
-  const authResult = authenticateSMBSync(feed.watch_dir, readFeedSmbCredentials(db, feed));
+  const authResult = await authenticateSmb(feed.watch_dir, readFeedSmbCredentials(db, feed));
   if (authResult && authResult.success === false) {
     return { success: false, message: authResult.message };
   }
-  if (!fs.existsSync(feed.watch_dir)) {
+  if (!await pathExists(feed.watch_dir)) {
     return { success: false, message: '監視フォルダが存在しません' };
   }
   // 取り込み完了を待たずに{success:true}を返すと、子機（親機アクション経由）
   // では「取り込みました」と表示された直後にまだ結果が反映されていない
   // ことがある。実際にCSVを読み終えるまで待ってから結果を返す
-  const result = await scanAndImportScheduleFolder(feed.watch_dir, feed, { force: true });
+  const result = await queueScheduleScan(feed.watch_dir, feed, { force: true });
   return { success: result.success, count: result.importedCount, message: result.message || undefined };
 }
 
@@ -4222,6 +4149,7 @@ handleTrusted('backup-db', async (event, { mode = 'encrypted', password = '' } =
   if (!filePath) return { success: false, message: 'Cancelled' };
   try {
     const dbObj = readDB();
+    dbObj.audit_logs = loadAuditLogFile();
 
     let outputContent;
     if (mode === 'redacted') {
@@ -4381,13 +4309,13 @@ handleTrusted('get-database-storage-info', () => {
 });
 
 // IPC通信で取り込み元CSVのアーカイブフォルダの状況を返す（セキュリティ C-1: 平文残留の可視化）
-handleTrusted('get-archive-info', () => {
+handleTrusted('get-archive-info', async () => {
   try {
-    const watchDir = resolveWatchDir();
+    const watchDir = await resolveWatchDir();
     if (!watchDir) return { exists: false, count: 0 };
     const archiveDir = path.join(watchDir, 'archive');
-    if (!fs.existsSync(archiveDir)) return { exists: false, count: 0 };
-    return { exists: true, count: countArchiveFiles(archiveDir), path: archiveDir };
+    if (!await pathExists(archiveDir)) return { exists: false, count: 0 };
+    return { exists: true, count: await countArchiveFiles(archiveDir), path: archiveDir };
   } catch (err) {
     return { exists: false, count: 0, error: err.message };
   }
@@ -4426,7 +4354,7 @@ handleTrusted('get-db-info', () => {
     counts: {
       transfer_events: (db.transfer_events || []).length,
       transfer_status_logs: (db.transfer_status_logs || []).length,
-      audit_logs: (db.audit_logs || []).length,
+      audit_logs: loadAuditLogFile().length,
       import_logs: (db.import_logs || []).length,
       calls: (db.calls || []).length,
       beds: (db.beds || []).length,
@@ -4475,7 +4403,7 @@ handleTrusted('export-diagnostics-bundle', async () => {
       `稼働モード: ${shareMode}`,
       `DBパス: ${DB_FILE}`,
       `DBファイルサイズ: ${fileSizeBytes} bytes`,
-      `テーブル件数: transfer_events=${(db.transfer_events || []).length}, transfer_status_logs=${(db.transfer_status_logs || []).length}, audit_logs=${(db.audit_logs || []).length}, import_logs=${(db.import_logs || []).length}, calls=${(db.calls || []).length}, beds=${(db.beds || []).length}, wards=${(db.wards || []).length}`,
+      `テーブル件数: transfer_events=${(db.transfer_events || []).length}, transfer_status_logs=${(db.transfer_status_logs || []).length}, audit_logs=${loadAuditLogFile().length}, import_logs=${(db.import_logs || []).length}, calls=${(db.calls || []).length}, beds=${(db.beds || []).length}, wards=${(db.wards || []).length}`,
       '',
       '=== 直近の取り込みログ（最大30件、患者情報は除去済み） ===',
       JSON.stringify(redactedForDiag.import_logs || [], null, 2),
@@ -4575,6 +4503,22 @@ function getActiveDevices() {
 // 不正なペイロード(deviceId欠落等)はレジストリへ書き込まず、その旨を
 // 呼び出し元へ返す（以前は常にsuccess:trueを返しており、無効なdeviceIdの
 // 端末が「接続中」と表示され続けたまま他端末からは永久に見えなくなっていた）
+// Recompute at most once per DB snapshot. A process-local key also invalidates
+// client snapshots on restart and keeps settings out of the response.
+const revisionKey = crypto.randomBytes(32);
+const masterRevisions = new WeakMap();
+function currentMasterRevision() {
+  const db = readDbShared();
+  if (!masterRevisions.has(db)) {
+    const h = crypto.createHmac('sha256', revisionKey);
+    for (const table of ['wards','beds','exam_rooms','exam_types','pickup_assistance_types','staffs','system_settings']) {
+      h.update(JSON.stringify(db[table] || []));
+    }
+    masterRevisions.set(db, h.digest('hex'));
+  }
+  return masterRevisions.get(db);
+}
+
 function applyHeartbeat(info, ip) {
   const sanitizedInfo = sanitizeHeartbeatInfo(info);
   if (!sanitizedInfo) return { success: false, message: 'Invalid device heartbeat payload' };
@@ -4862,7 +4806,7 @@ async function processParentActionRequest(method, action, bodyStr, apiToken, req
     case 'manual-import':
       return appendParentActionAudit(action, await triggerManualImportOnParent(), requestMeta);
     case 'update-watch-directory':
-      return appendParentActionAudit(action, updateWatchDirectoryOnParent(payload.path || payload.newPath || '', { isExternal: true }), requestMeta);
+      return appendParentActionAudit(action, await updateWatchDirectoryOnParent(payload.path || payload.newPath || '', { isExternal: true }), requestMeta);
     case 'odbc-dsns':
       return appendParentActionAudit(action, { success: true, ...getOdbcDsnsOnParent() }, requestMeta);
     case 'odbc-tables':
@@ -4880,7 +4824,7 @@ async function processParentActionRequest(method, action, bodyStr, apiToken, req
       const headerDb = readDB();
       const ownerFeed = findFeedForFolder(headerDb, requestedFolder);
       const result = ownerFeed
-        ? readScheduleCsvHeaders(requestedFolder, payload.encoding, readFeedSmbCredentials(headerDb, ownerFeed))
+        ? await readScheduleCsvHeaders(requestedFolder, payload.encoding, readFeedSmbCredentials(headerDb, ownerFeed))
         : { success: false, ok: false, reason: 'not_configured', message: '子機では監視フォルダを保存してからヘッダを読み込んでください。' };
       return appendParentActionAudit(action, result, requestMeta);
     }
@@ -4928,7 +4872,7 @@ async function processParentActionRequest(method, action, bodyStr, apiToken, req
 // ではなく、保存内容(settingIds)を含む詳細な監査ログを自前で残すため、独立した
 // 関数として切り出す(processParentActionRequestのswitch内は他caseと同様の
 // 一行デリゲートに揃える)。
-function saveImportSettingsOnParent(settings, requestMeta = {}, { actorType = 'child_api', isExternal = true, reloadWatchers = true } = {}) {
+async function saveImportSettingsOnParent(settings, requestMeta = {}, { actorType = 'child_api', isExternal = true, reloadWatchers = true } = {}) {
   let entries;
   try { entries = prepareImportSettings(settings, MASKED_SECRET_VALUE); }
   catch (error) { return { success: false, message: error.message }; }
@@ -4938,10 +4882,14 @@ function saveImportSettingsOnParent(settings, requestMeta = {}, { actorType = 'c
   // DBへ書き込む前に監視先を検証し、設定だけ保存されて監視が壊れる状態を防ぐ。
   let watchValidation = null;
   if (hasImportDirectory) {
-    watchValidation = validateWatchDirectoryOnParent(String(settings.import_directory || ''), { isExternal });
+    watchValidation = await validateWatchDirectoryOnParent(String(settings.import_directory || ''), { isExternal });
     if (!watchValidation.success) return watchValidation;
   }
-  const db = applyImportSettings(next, entries);
+  const latest = readDB();
+  if (isClientTerminal(latest) || fingerprint('', latest.system_settings) !== fingerprint('', next.system_settings)) {
+    return { success: false, message: '設定が変更されました。再度保存してください。' };
+  }
+  const db = applyImportSettings(latest, entries);
   appendAuditLog(db, 'PARENT_ACTION', {
     targetType: 'parent-actions',
     targetId: 'save-import-settings',
@@ -5008,6 +4956,10 @@ function startParentServer() {
 
     // 静的アップデートファイルの配信 (親機配信サーバー機能)
     if (req.url.startsWith('/updates/')) {
+      if (isManagedDeployment()) {
+        sendJson(res, 404, { success: false, message: '更新は配布管理ツールで行ってください' });
+        return;
+      }
       const updateToken = typeof req.headers['x-api-token'] === 'string'
         ? req.headers['x-api-token']
         : '';
@@ -5162,6 +5114,7 @@ function startParentServer() {
             let info;
             try { info = JSON.parse(body || '{}'); } catch { info = {}; }
             result = applyHeartbeat(info, remoteIp);
+            if (result.success) result.masterRevision = currentMasterRevision();
           } else if (action === 'list' && req.method === 'GET') {
             result = { success: true, devices: getActiveDevices() };
           } else if (action === 'disconnect' && req.method === 'POST') {
@@ -5227,14 +5180,10 @@ if (!gotTheLock) {
   app.on('before-quit', () => {
     isQuitting = true;
     stopNfcWatcher();
-    if (currentWatcher) {
-      try { currentWatcher.close(); } catch {}
-      currentWatcher = null;
-    }
-    if (scheduleFeedRetryTimer) {
-      clearTimeout(scheduleFeedRetryTimer);
-      scheduleFeedRetryTimer = null;
-    }
+    patientWatchGeneration++;
+    scheduleWatchGeneration++;
+    patientScheduleJob?.stop();
+    scheduleFeedJobs.forEach(job => job.stop());
     webrtcSignaling.dispose();
     stopParentServer();
     if (powerSaveBlockerId !== null && powerSaveBlocker.isStarted(powerSaveBlockerId)) {

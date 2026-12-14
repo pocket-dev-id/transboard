@@ -1443,6 +1443,8 @@ const App = {
           isElevated: _cachedIsElevated === null ? undefined : String(_cachedIsElevated)
         });
         if (generation !== this._connectionGeneration) return;
+        this._parentRevision = res?.masterRevision || null;
+        this._revisionSeenAt = Date.now();
         const ok = res !== null && res?.unauthorized !== true && res?.success !== false;
         this._setConnectionStatus(ok, res?.unauthorized ? 'unauthorized' : undefined);
         return ok;
@@ -1479,14 +1481,14 @@ const App = {
   _startDevicePresenceMonitor() {
     if (this._devicePresenceTimer) clearInterval(this._devicePresenceTimer);
     if (this._devicePresenceStartupTimer) clearTimeout(this._devicePresenceStartupTimer);
-    // 単独運用モードでは接続端末チップを表示しないため、5秒ごとのポーリング自体を止める
+    // 単独運用モードでは接続端末チップを表示しないため、30秒ごとのポーリング自体を止める
     if (this.isStandalone()) return;
     const refresh = () => this._refreshDevicePresence().catch(() => {});
     this._devicePresenceStartupTimer = setTimeout(() => {
       this._devicePresenceStartupTimer = null;
       refresh();
     }, this._jitterDelay(1200, 0.5));
-    this._devicePresenceTimer = setInterval(refresh, 5000);
+    this._devicePresenceTimer = setInterval(refresh, 30000);
   },
 
   async _refreshDevicePresence() {
@@ -1728,7 +1730,8 @@ const App = {
       } else {
         AppState.systemSettings = AppState.systemSettings || [];
       }
-      if (Array.isArray(allStaffs) && Array.isArray(systemSettings)) this._mastersFullySynced = true;
+      this._lastMasterComplete = Array.isArray(allStaffs) && Array.isArray(systemSettings);
+      if (this._lastMasterComplete) this._mastersFullySynced = true;
       this._masterLoadFailed = false;
       console.log('[App] マスタ読み込み完了', { beds: beds.length, examRooms: examRooms.length, systemSettings: AppState.systemSettings.length });
       return true;
@@ -1749,16 +1752,22 @@ const App = {
   startMasterSync() {
     if (this._masterSyncTimer) clearInterval(this._masterSyncTimer);
     this._masterSyncTimer = null;
+    this._syncedRevision = null;
     if (!isClientMode()) return;
     const generation = this._connectionGeneration;
     this._masterSyncTimer = setInterval(async () => {
       if (generation !== this._connectionGeneration) return;
       if (this._masterSyncInFlight || this._refreshPromise) return;
+      const revision = this._parentRevision;
+      if (revision && revision === this._syncedRevision && !this._masterLoadFailed &&
+          Date.now() - this._revisionSeenAt < 25000 && Date.now() - this._fullSyncAt < 300000) return;
       this._masterSyncInFlight = true;
       try {
         const refreshed = await this.loadMasters({ silent: true });
         if (generation !== this._connectionGeneration) return;
         if (refreshed) {
+          this._syncedRevision = this._lastMasterComplete ? revision : null;
+          this._fullSyncAt = Date.now();
           this.syncWardSelect();
           if (typeof CallPanel !== 'undefined' && CallPanel._renderCallPanel) {
             CallPanel._renderCallPanel();

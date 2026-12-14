@@ -243,7 +243,7 @@ assert(
 assert(
   (() => {
     const body = main.slice(main.indexOf('async function importCSV'), main.indexOf('function cleanOldArchives'));
-    return body.indexOf('await commitPatientRows(') < body.indexOf('const archived = archiveScheduleFeedFile(filePath') &&
+    return body.indexOf('await commitPatientRows(') < body.indexOf('const archived = await archiveScheduleFeedFile(filePath') &&
       body.includes('if (!result.success) throw Error(result.message)') && !app.includes("API.bulkPatch('beds', bulkUpdates)");
   })(),
   'CSV originals must be archived only after parent DB commit succeeds'
@@ -1394,7 +1394,7 @@ assert(
     const end = mainSources.indexOf('function scanAndImportScheduleFolder', idx);
     if (idx < 0 || end < idx) return false;
     const body = mainSources.slice(idx, end);
-    return body.includes('authenticateSMBSync') && body.includes('readFeedSmbCredentials')
+    return mainSources.includes('await authenticateSmb(watchDir, readFeedSmbCredentials(') && body.includes('queueScheduleScan(')
       && body.includes('pruneUnusedSmbSessions');
   })(),
   'setupScheduleFeedTriggers must authenticate UNC feed folders and release sessions that no feed uses any more'
@@ -1403,7 +1403,7 @@ assert(
 // イベントが二度と来ない無言故障になる。同一資格情報での再接続は行わないこと
 assert(
   (() => {
-    const idx = mainSources.indexOf('function authenticateSMBSync(');
+    const idx = mainSources.indexOf('function authenticateSmb(');
     const end = mainSources.indexOf('\n}', mainSources.indexOf("'/persistent:no'", idx));
     if (idx < 0 || end < idx) return false;
     const body = mainSources.slice(idx, end);
@@ -1412,7 +1412,7 @@ assert(
       && body.includes("planned.action === 'conflict'")
       && body.includes('planned.deleteFirst');
   })(),
-  'authenticateSMBSync must reuse an existing session and must not tear one down for conflicting credentials'
+  'authenticateSmb must reuse an existing session and must not tear one down for conflicting credentials'
 );
 // ウィザードは 'credential' を書いていたが main.js は 'custom' しか解釈しない
 assert(
@@ -1452,7 +1452,7 @@ assert(
     if (idx < 0 || end < idx) return false;
     const body = mainSources.slice(idx, end);
     return body.includes('isClientTerminal(db)')
-      && body.indexOf('isClientTerminal(db)') < body.indexOf('feeds.forEach');
+      && body.indexOf('isClientTerminal(db)') < body.indexOf('for (const feed of feeds)');
   })(),
   'setupScheduleFeedTriggers must not start watchers on a child terminal'
 );
@@ -1536,7 +1536,7 @@ assert(
     const body = mainSources.slice(idx, end);
     return body.includes('isExternal')
       && body.includes('getConfiguredSmbServerKeys')
-      && body.indexOf('getConfiguredSmbServerKeys') < body.indexOf('authenticateSMBSync(resolved)');
+      && body.indexOf('getConfiguredSmbServerKeys') < body.indexOf('authenticateSmb(resolved)');
   })(),
   'External callers must not be able to point the parent at an unconfigured SMB server'
 );
@@ -1928,30 +1928,11 @@ assert(
   'processStatusUpdateRequest must recompute estimated_pickup_at from current.expected_duration_min when transitioning to IN_EXAM, or the "検査終了の目安" stays pinned to the pre-transit departure-time estimate'
 );
 
-// リアルタイム監視のchokidar'add'ハンドラは、CSV1件ごとに単独で取り込む
-// (commitScheduleFeedImportを都度呼ぶ)のではなく、フィード単位でデバウンスして
-// scanAndImportScheduleFolder()でフォルダ全体をまとめて取り込まなければならない。
-// ファイル単位で個別に取り込むと、commitScheduleFeedImportが呼び出しごとに
-// 「そのフィードの既存アイテムを全削除してから今回渡された分だけ追加」するため、
-// 同じフォルダに複数のCSVが立て続けに現れた場合(起動時に既存の複数CSVを検出、
-// 運用者が複数ファイルを同時投入等)、後から処理されたファイルが先に処理された
-// ファイル分の予定を消してしまう
-assert(
-  !mainSources.includes('importScheduleFeedCSV'),
-  'the standalone importScheduleFeedCSV(filePath, feed) helper (single-file replace-then-insert) must not exist any more; the realtime add handler must route through scanAndImportScheduleFolder so multiple CSVs in one watch folder are committed together, not one file at a time'
-);
-assert(
-  (() => {
-    const idx = mainSources.indexOf("const onScheduleFile = filePath => {");
-    const end = mainSources.indexOf('\n      };', idx);
-    if (idx < 0 || end < idx) return false;
-    const body = mainSources.slice(idx, end);
-    return body.includes('scheduleFeedRealtimeDebounceTimers') &&
-      body.includes('setTimeout(') &&
-      body.includes('scheduledJob.trigger()');
-  })(),
-  "the realtime watcher's 'add' handler must debounce per feed (via scheduleFeedRealtimeDebounceTimers) and call scanAndImportScheduleFolder once quiet, or CSVs added close together (startup with multiple existing files, or two files dropped at once) overwrite each other's imported items"
-);
+// All feeds use the same serialized folder scan, including legacy realtime settings.
+assert(!mainSources.includes('importScheduleFeedCSV') &&
+  main.includes('return queueScheduleScan(watchDir, feed);') &&
+  main.includes('return scanAndImportScheduleFolder(watchDir, feed, options);'),
+  'Scheduled CSV feeds must commit whole folders through the feed queue');
 
 // 手動でのスケジュール取り込み(schedule-feed-import)は、実際にCSVの取り込みが
 // 完了するまで待ってから結果を返さなければならない。待たずに{success:true}を
@@ -1963,7 +1944,7 @@ assert(
     const end = mainSources.indexOf('\n}', idx);
     if (idx < 0 || end < idx) return false;
     const body = mainSources.slice(idx, end);
-    return body.includes('await scanAndImportScheduleFolder(') &&
+    return body.includes('await queueScheduleScan(') &&
       body.includes('result.success');
   })(),
   'triggerScheduleFeedImportOnParent must await scanAndImportScheduleFolder and report its real result, not return {success:true} before the import has actually run'
@@ -2661,8 +2642,8 @@ assert(
     if (deleteCatchIdx < 0) return false;
     const afterDelete = body.slice(deleteCatchIdx);
     return afterDelete.includes('success: false') &&
-      body.includes('fs.mkdirSync(archiveDir') &&
-      body.includes('fs.renameSync(filePath, destPath)') &&
+      body.includes('await fs.promises.mkdir(archiveDir') &&
+      body.includes('await fs.promises.rename(filePath, destPath)') &&
       (body.match(/success: false/g) || []).length >= 3;
   })(),
   'archiveScheduleFeedFile must return {success:false, message} when unlinkSync/mkdirSync/renameSync throw, not silently swallow the exception in an empty catch block, or the UI reports a successful import while the source CSV is left in the watch folder and keeps getting re-imported'

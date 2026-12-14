@@ -242,11 +242,16 @@ Object.assign(Settings, {
     }
 
     const scheduleSetting = AppState.systemSettings?.find(s => s.id === 'import_schedule');
-    let schedule = { mode: 'realtime', intervalMin: '10', times: [] };
+    let schedule = { mode: 'interval', intervalMin: '10', times: [] };
     if (scheduleSetting && scheduleSetting.value) {
       try { schedule = JSON.parse(scheduleSetting.value); } catch(e) {}
     }
 
+    if (schedule?.mode === 'realtime') {
+      const type = AppState.systemSettings?.find(s => s.id === 'import_connection_type')?.value;
+      schedule = { mode: 'interval', intervalMin: type === 'odbc' ? '10' : '1', times: [] };
+    }
+    schedule.intervalMin = String(schedule.intervalMin || '10');
     const policySetting = AppState.systemSettings?.find(s => s.id === 'import_retention_policy');
     let policy = { action: 'archive', retentionDays: '30', clearUnlisted: false };
     if (policySetting && policySetting.value) {
@@ -668,7 +673,6 @@ Object.assign(Settings, {
               <div class="form-row" style="margin-bottom:10px;">
                 <label>実行モード</label>
                 <select id="cfg-sched-mode" style="width:100%; padding:6px; border:1px solid #cbd5e0; border-radius:4px;">
-                  <option value="realtime" ${schedule.mode==='realtime'?'selected':''}>リアルタイム監視 (即時実行)</option>
                   <option value="interval" ${schedule.mode==='interval'?'selected':''}>定期的な自動実行 (間隔指定)</option>
                   <option value="time"     ${schedule.mode==='time'?'selected':''}>指定した時刻に実行 (複数可)</option>
                 </select>
@@ -677,7 +681,7 @@ Object.assign(Settings, {
               <div id="sched-interval-container" class="form-row" style="margin-bottom:0; display:${schedule.mode==='interval'?'block':'none'};">
                 <label>実行間隔 (分)</label>
                 <select id="cfg-sched-interval" style="width:100%; padding:6px; border:1px solid #cbd5e0; border-radius:4px;">
-                  <option value="1"  ${schedule.intervalMin==='1'?'selected':''}>1分ごと (デモ・開発用)</option>
+                  <option value="1"  ${schedule.intervalMin==='1'?'selected':''}>1分ごと</option>
                   <option value="5"  ${schedule.intervalMin==='5'?'selected':''}>5分ごと</option>
                   <option value="10" ${schedule.intervalMin==='10'?'selected':''}>10分ごと</option>
                   <option value="30" ${schedule.intervalMin==='30'?'selected':''}>30分ごと</option>
@@ -1956,7 +1960,7 @@ Object.assign(Settings, {
 
     const COLORS = ['#7c3aed','#2563eb','#059669','#d97706','#dc2626','#db2777','#0891b2','#4338ca'];
 
-    const schedModeLabel = { realtime: 'リアルタイム監視', interval: '定期実行', time: '時刻指定' };
+    const schedModeLabel = { interval: '定期実行', time: '時刻指定' };
     const bedMapIconOptions = [
       { value: 'calendar-check', label: '予定（チェック）' },
       { value: 'calendar-alt', label: '予定（カレンダー）' },
@@ -1985,7 +1989,7 @@ Object.assign(Settings, {
     return feeds.length === 0
       ? '<p style="color:#718096;font-size:13px;">スケジュール取り込み設定がありません。「追加」から作成してください。</p>'
       : feeds.map(f => {
-          const mode = schedModeLabel[f.schedule?.mode] || 'リアルタイム監視';
+          const mode = schedModeLabel[f.schedule?.mode] || '定期実行（1分ごと）';
           const intervalText = UI.escapeHTML(String(f.schedule?.intervalMin || ''));
           const timesText = UI.escapeHTML(String((f.schedule?.times || []).join(', ')));
           const modeDetail = f.schedule?.mode === 'interval'
@@ -2147,7 +2151,6 @@ Object.assign(Settings, {
               <div style="font-size:11px;font-weight:800;color:#64748b;letter-spacing:.06em;text-transform:uppercase;margin-bottom:10px;">③ 取り込みタイミング</div>
               <div style="display:flex;gap:8px;flex-wrap:wrap;">
                 ${[
-                  { val:'realtime', icon:'fa-bolt', label:'リアルタイム監視', desc:'ファイルを検知次第すぐに取り込む' },
                   { val:'interval', icon:'fa-redo',  label:'定期実行',         desc:'指定した分ごとに取り込む' },
                   { val:'time',     icon:'fa-clock', label:'時刻指定',         desc:'指定した時刻に取り込む' },
                 ].map(o => `
@@ -2362,7 +2365,7 @@ Object.assign(Settings, {
   },
 
   _updateScheduleFeedModeCards(body) {
-    const m = body.querySelector('input[name="sched-form-mode"]:checked')?.value || 'realtime';
+    const m = body.querySelector('input[name="sched-form-mode"]:checked')?.value || 'interval';
     body.querySelectorAll('.sched-mode-card').forEach(card => {
       const active = card.dataset.val === m;
       card.style.borderColor = active ? '#3b82f6' : '#e2e8f0';
@@ -2581,8 +2584,8 @@ Object.assign(Settings, {
     });
     this._updateScheduleFeedBedMapPreview(refs, bedMapIconOptions);
 
-    const sched = feed?.schedule || { mode: 'realtime' };
-    const modeRadio = body.querySelector(`input[name="sched-form-mode"][value="${sched.mode || 'realtime'}"]`);
+    const sched = !feed?.schedule || feed.schedule.mode === 'realtime' ? { mode: 'interval', intervalMin: '1' } : feed.schedule;
+    const modeRadio = body.querySelector(`input[name="sched-form-mode"][value="${sched.mode || 'interval'}"]`);
     if (modeRadio) modeRadio.checked = true;
     body.querySelector('#sched-form-interval').value = sched.intervalMin || '30';
     body.querySelector('#sched-form-times').value = (sched.times || []).join(',');

@@ -10,11 +10,11 @@ const path = require('path');
 // 既定はどちらも「判定しない/認証しない」= ローカルフォルダのUTF-8以外として
 // 扱う保守的な動作にしておき、configureScheduleCsv()で本物に差し替える
 let isUtf8 = () => false;
-let authenticateSMBSync = () => null;
+let authenticateSmb = () => null;
 
 function configureScheduleCsv(deps) {
   isUtf8 = deps.isUtf8;
-  authenticateSMBSync = deps.authenticateSMBSync;
+  authenticateSmb = deps.authenticateSmb;
 }
 
 // 時刻部分の区切り文字は現場のCSV/機器出力によって : (半角/全角) と . が
@@ -113,11 +113,13 @@ const MAX_CSV_FILE_BYTES = 20 * 1024 * 1024;
 const MAX_CSV_ROWS = 100000;
 const MAX_BACKUP_FILE_BYTES = 100 * 1024 * 1024;
 
-function assertCsvFileSize(filePath) {
-  const size = fs.statSync(filePath).size;
+async function assertCsvFileSize(filePath) {
+  const stat = await fs.promises.stat(filePath);
+  const size = stat.size;
   if (size > MAX_CSV_FILE_BYTES) {
     throw new Error(`CSVファイルが大きすぎます（上限${MAX_CSV_FILE_BYTES / 1024 / 1024}MB）`);
   }
+  return stat;
 }
 
 const SCHEDULE_CSV_ENCODINGS = new Set([
@@ -167,17 +169,17 @@ function findFeedForFolder(db, folderPath) {
   }) || null;
 }
 
-function readScheduleCsvHeaders(folderPath, requestedEncoding = 'auto', credentials = null) {
+async function readScheduleCsvHeaders(folderPath, requestedEncoding = 'auto', credentials = null) {
   try {
-    const authResult = authenticateSMBSync(folderPath, credentials);
+    const authResult = await authenticateSmb(folderPath, credentials);
     if (authResult && authResult.success === false) {
       return { success: false, ok: false, reason: authResult.message };
     }
-    const files = fs.readdirSync(folderPath).filter(f => f.toLowerCase().endsWith('.csv'));
+    const files = (await fs.promises.readdir(folderPath)).filter(f => f.toLowerCase().endsWith('.csv'));
     if (files.length === 0) return { success: false, ok: false, reason: 'no_csv' };
     const firstFile = path.join(folderPath, files[0]);
-    assertCsvFileSize(firstFile);
-    const buffer = fs.readFileSync(firstFile);
+    await assertCsvFileSize(firstFile);
+    const buffer = await fs.promises.readFile(firstFile);
     const { text, encoding } = decodeScheduleCsvBuffer(buffer, requestedEncoding);
     const lines = text.split(/\r?\n/);
     const firstLine = lines[0] || '';

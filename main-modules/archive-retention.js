@@ -11,16 +11,16 @@ function getArchiveDirectory(sourceDirectory, source = {}) {
   return path.join(path.resolve(sourceDirectory), 'archive', kind, key);
 }
 
-function countArchiveFiles(directory, depth = 0) {
+async function countArchiveFiles(directory, depth = 0) {
   if (depth > 3) return 0;
   let count = 0;
   let entries;
-  try { entries = fs.readdirSync(directory, { withFileTypes: true }); }
+  try { entries = await fs.promises.readdir(directory, { withFileTypes: true }); }
   catch (error) { if (error.code === 'ENOENT') return 0; throw error; }
   for (const entry of entries) {
     const file = path.join(directory, entry.name);
     if (entry.isFile() && path.extname(entry.name).toLowerCase() === '.csv') count++;
-    else if (entry.isDirectory()) count += countArchiveFiles(file, depth + 1);
+    else if (entry.isDirectory()) count += await countArchiveFiles(file, depth + 1);
   }
   return count;
 }
