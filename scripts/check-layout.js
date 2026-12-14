@@ -1,13 +1,29 @@
 // npm run check:layout — Electronで模擬病棟を描画。実DB、preload、親機接続は使わない。
 'use strict';
-const { app, BrowserWindow } = require('electron');
+const electron = require('electron');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const assert = require('node:assert/strict');
 
 const root = path.resolve(__dirname, '..');
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'transboard-layout-'));
+// Electron終了時までWindowsがプロファイルをロックするので親Nodeで後片付けする。
+if (!process.versions.electron) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'transboard-layout-'));
+  try {
+    const result = require('node:child_process').spawnSync(electron, [__filename, dir], {
+      stdio: 'inherit', timeout: 120000,
+    });
+    if (result.error) throw result.error;
+    process.exitCode = result.status ?? 1;
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+  return;
+}
+const { app, BrowserWindow } = electron;
+const tmp = process.argv[2];
+assert.ok(tmp && path.basename(tmp).startsWith('transboard-layout-'));
 app.setPath('userData', tmp);
 app.disableHardwareAcceleration();
 
@@ -35,11 +51,13 @@ async function measure(zoom) {
   Priority.renderSummary();
   Priority.renderPriorityList();
   await document.fonts.ready;
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   check(document.querySelectorAll('.bed-card').length === 40, '病床数');
   check(fits('app-header') && fits('dashboard-content') && fits('bed-map-filter-bar'), '病棟画面の横あふれ');
   const priority = box('priority-panel');
   const map = box('bed-map-area');
-  check(priority.bottom <= map.top + 1 || priority.left >= map.right - 1, '優先対応一覧の位置');
+  check(priority.bottom <= map.top + 1 || priority.left >= map.right - 1,
+    '優先対応一覧の位置 ' + JSON.stringify({ priority, map, width: innerWidth }));
   check(box('bed-map-viewport').right <= map.right + 1, '病床の横スクロール');
   check(!!document.querySelector('#priority-list .priority-pickup'), '迎え要の表示');
 
@@ -49,6 +67,7 @@ async function measure(zoom) {
   el('bed-modal-schedule-panel').textContent = '14:00 模擬検査';
   el('modal-body').textContent = '病床詳細';
   el('modal-footer').textContent = '閉じる';
+  await Promise.all(el('bed-modal-overlay').getAnimations({ subtree: true }).map(a => a.finished));
   const detail = box('modal-body');
   const schedule = box('bed-modal-schedule-panel');
   check(detail.right <= schedule.left + 1 || detail.bottom <= schedule.top + 1, '予定と詳細の重なり');
@@ -88,8 +107,4 @@ async function run() {
 }
 
 app.on('window-all-closed', () => {});
-app.on('quit', () => {
-  try { fs.rmSync(tmp, { recursive: true, force: true }); }
-  catch (error) { console.warn('一時ファイルを削除できません', error.message); }
-});
 app.whenReady().then(run).then(() => app.exit(0)).catch(error => { console.error(error); app.exit(1); });

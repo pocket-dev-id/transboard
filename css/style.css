@@ -363,17 +363,20 @@ h1, h2, h3, h4,
 #dashboard-content {
   display: grid;
   grid-template-columns: minmax(0, 1fr) clamp(294px, 25%, 360px);
-  grid-template-rows: auto auto;
+  grid-template-areas:
+    "beds priority"
+    "beds staff"
+    "beds history";
   gap: 16px;
   margin-bottom: 16px;
 }
 #page-ward-dashboard #dashboard-content { gap: 10px; margin-bottom: 10px; }
 /* 病床マップは右列3枚分の高さいっぱいに、優先対応一覧・スタッフ稼働状況・通知履歴は
    右列に独立したカードとして縦に並べる（互いのスクロール/高さに影響しない） */
-#bed-map-area { min-width: 0; grid-column: 1; grid-row: 1 / span 3; }
-#priority-panel { grid-column: 2; grid-row: 1; }
-#staff-status-area { grid-column: 2; grid-row: 2; }
-#notification-history-area { grid-column: 2; grid-row: 3; }
+#bed-map-area { min-width: 0; grid-area: beds; }
+#priority-panel { min-width: 0; grid-area: priority; }
+#staff-status-area { min-width: 0; grid-area: staff; }
+#notification-history-area { min-width: 0; grid-area: history; }
 
 /* ---------- パネル共通 ---------- */
 .panel-header {
@@ -2803,10 +2806,12 @@ select.odbc-input option[disabled] { color: #94a3b8; }
 /* ---------- レスポンシブ ---------- */
 #page-ward-dashboard { container: ward / inline-size; }
 @container ward (max-width: 900px) {
-  #dashboard-content { grid-template-columns: minmax(0, 1fr); }
-  #dashboard-content #priority-panel { order: -1; max-height: 30vh; }
+  #dashboard-content {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "priority" "beds" "staff" "history";
+  }
+  #dashboard-content #priority-panel { max-height: 30vh; }
   #page-ward-dashboard .summary-card { flex-basis: 128px; }
-  #bed-map-area, #priority-panel, #staff-status-area, #notification-history-area { grid-column: auto; grid-row: auto; }
 
 }
 @media (max-width: 900px) {
