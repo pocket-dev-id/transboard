@@ -2023,10 +2023,28 @@ function setupImportTrigger() {
 }
 
 // Queue the complete folder job so manual and scheduled scans cannot interleave.
-let patientFileTail = Promise.resolve();
+// Share only waiting requests. A request during a running scan needs a fresh snapshot.
+const scanQueues = new Map();
+function enqueueScan(key, signature, run) {
+  const queue = scanQueues.get(key) || { tail: Promise.resolve(), pending: new Map() };
+  if (queue.pending.has(signature)) return queue.pending.get(signature);
+  const work = queue.tail.then(() => {
+    queue.pending.delete(signature);
+    return run();
+  });
+  queue.pending.set(signature, work);
+  scanQueues.set(key, queue);
+  const finish = () => {
+    if (queue.tail === tail) scanQueues.delete(key);
+  };
+  const tail = work.then(finish, finish);
+  queue.tail = tail;
+  return work;
+}
+
 function scanAndImportFolder(watchPath, { force = false } = {}) {
   const generation = patientWatchGeneration;
-  const work = patientFileTail.then(async () => {
+  return enqueueScan('patient', JSON.stringify([generation, watchPath, force]), async () => {
     const checkGeneration = () => {
       if (generation !== patientWatchGeneration || isClientTerminal(readDbShared())) {
         throw Error('取込設定が変更されました。再度取込を実行してください。');
@@ -2057,8 +2075,6 @@ function scanAndImportFolder(watchPath, { force = false } = {}) {
     }
     return results;
   });
-  patientFileTail = work.catch(() => {});
-  return work;
 }
 
 // ============================================================
@@ -2089,22 +2105,14 @@ function setupScheduleFeedTriggers() {
   }
 }
 
-// 手動取り込みAPI(triggerScheduleFeedImportOnParent)がフォルダ内のCSV全件の
-// 取り込み完了を待ってから結果を返せるよう、Promiseを返す。同期例外はここで
-// 全てcatchし、setInterval等のfire-and-forgetな呼び出し元でも安全に使える
-const feedTails = new Map();
 function queueScheduleScan(watchDir, feed, options) {
-  const previous = feedTails.get(feed.id) || Promise.resolve();
   const generation = scheduleWatchGeneration;
-  const work = previous.catch(() => {}).then(() => {
+  const signature = fingerprint('', [generation, watchDir, feed, !!options?.force]);
+  return enqueueScan('feed:' + feed.id, signature, () => {
     if (generation !== scheduleWatchGeneration || isClientTerminal(readDbShared())) {
       return { success: false, importedCount: 0, message: '取込設定が変更されました' };
     }
     return scanAndImportScheduleFolder(watchDir, feed, options);
-  });
-  feedTails.set(feed.id, work);
-  return work.finally(() => {
-    if (feedTails.get(feed.id) === work) feedTails.delete(feed.id);
   });
 }
 
@@ -3995,6 +4003,7 @@ handleTrusted('relaunch-app', () => {
 registerUpdaterIpc(handleTrusted);
 
 async function triggerScheduleFeedImportOnParent(feedId) {
+  const generation = scheduleWatchGeneration;
   const db = readDB();
   const feed = (db.schedule_feeds || []).find(f => f.id === feedId);
   if (!feed) return { success: false, message: 'フィードが見つかりません' };
@@ -4010,6 +4019,9 @@ async function triggerScheduleFeedImportOnParent(feedId) {
   // 取り込み完了を待たずに{success:true}を返すと、子機（親機アクション経由）
   // では「取り込みました」と表示された直後にまだ結果が反映されていない
   // ことがある。実際にCSVを読み終えるまで待ってから結果を返す
+  if (generation !== scheduleWatchGeneration) {
+    return { success: false, message: '取込設定が変更されました' };
+  }
   const result = await queueScheduleScan(feed.watch_dir, feed, { force: true });
   return { success: result.success, count: result.importedCount, message: result.message || undefined };
 }
