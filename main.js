@@ -2,6 +2,7 @@ const { fingerprint, hasReceipt, recordReceipt, readPatientManifest, applyPatien
 const { cleanArchive, getArchiveDirectory, countArchiveFiles } = require('./main-modules/archive-retention');
 const { prepareImportSettings, applyImportSettings } = require('./main-modules/import-settings');
 const { createJobScheduler } = require('./main-modules/job-scheduler');
+const { validParent, snapshotSettings } = require('./main-modules/terminal-settings');
 const { planPatientImport } = require('./main-modules/patient-import');
 const { migrateStorage } = require('./main-modules/storage-migration');
 const { app, BrowserWindow, ipcMain, powerSaveBlocker, safeStorage, dialog } = require('electron');
@@ -1536,13 +1537,19 @@ function saveTerminalConnection({ mode, parentIp = '', token = null } = {}) {
   if (!['parent', 'client', 'child'].includes(mode)) return { success: false, message: '稼働モードが不正です' };
   mode = normalizeShareMode(mode);
   parentIp = mode === 'client' ? String(parentIp).trim() : '';
-  if (mode === 'client' && (!parentIp || !/^[a-z0-9_.-]{1,253}$/i.test(parentIp))) {
+  if (mode === 'client' && !validParent(parentIp)) {
     return { success: false, message: '親機のホスト名またはIPv4アドレスを確認してください' };
   }
   const oldRole = readTerminalRole();
   if (!oldRole) return { success: false, message: '端末設定を読み込めません。再起動して初期設定を確認してください' };
-  const oldSecret = token === null ? null : getTerminalApiToken();
-  if (oldSecret && !oldSecret.success) return oldSecret;
+  if (token !== null) {
+    const previous = getTerminalApiToken();
+    if (!previous.success) return previous;
+  }
+  let snapshot;
+  try {
+    snapshot = snapshotSettings(token === null ? [] : [getTerminalSecretsPath()], safeWriteFile);
+  } catch { return { success: false, message: '変更前の資格情報を読み込めません' }; }
   if (token !== null) {
     const saved = setTerminalApiToken(token);
     if (!saved.success) return saved;
@@ -1552,7 +1559,7 @@ function saveTerminalConnection({ mode, parentIp = '', token = null } = {}) {
     setupCompleted: changed ? false : oldRole.setupCompleted,
   });
   if (!saved) {
-    const restored = token === null || setTerminalApiToken(oldSecret.token).success;
+    const restored = snapshot.restore();
     return { success: false, message: restored ? '接続設定を保存できませんでした' : '接続設定と資格情報の復元に失敗しました。再設定してください' };
   }
   return { success: true, changed, role: saved };
@@ -1651,7 +1658,7 @@ function applyProvisioningFile() {
   if (!['parent', 'client', 'child'].includes(raw.shareMode)) return discard('shareModeが不正です');
   const shareMode = normalizeShareMode(raw.shareMode);
   const parentIp = String(raw.parentIp || '').trim();
-  if (shareMode === 'client' && !parentIp) {
+  if (shareMode === 'client' && !validParent(parentIp)) {
     return discard('子機として設定するには parentIp が必要です');
   }
   const terminalRole = normalizeTerminalRole(raw.terminalRole);
@@ -1670,12 +1677,23 @@ function applyProvisioningFile() {
   const preventSleep = typeof raw.preventSleep === 'boolean' ? raw.preventSleep : undefined;
   const alwaysOnTop = typeof raw.alwaysOnTop === 'boolean' ? raw.alwaysOnTop : undefined;
 
+  let snapshot;
+  try {
+    snapshot = snapshotSettings(apiToken ? [TERMINAL_ROLE_FILE, getTerminalSecretsPath()] : [TERMINAL_ROLE_FILE], safeWriteFile);
+  } catch { return discard('変更前の端末設定を読み込めません'); }
   const savedRole = writeTerminalRole({ shareMode, parentIp, terminalRole, wardId, deviceName, preventSleep, alwaysOnTop, setupCompleted: false, provisioningError: '' });
   if (!savedRole) return discard('端末役割の保存に失敗しました。初期設定から再設定してください');
   const failPartial = (reason) => {
-    writeTerminalRole({ ...savedRole, setupCompleted: false, provisioningError: reason });
+    const existing = snapshot.existed(TERMINAL_ROLE_FILE);
+    const restored = snapshot.restore();
+    if (!restored) reason += ' 元の設定を復元できません。端末設定を確認してください。';
+    if (restored && existing) return discard(reason + ' 変更前の設定に戻しました。');
+    if (!existing && restored) {
+      writeTerminalRole({ shareMode: 'client', parentIp: '', terminalRole: 'ward',
+        setupCompleted: false, provisioningError: reason });
+    }
     discard(reason);
-    return { success: false, partial: true, reason, role: savedRole };
+    return { success: false, partial: true, reason };
   };
 
   // 実際に保存された値(未指定なら既存値を引き継いだ結果)を以後の記録に使う
@@ -1692,15 +1710,6 @@ function applyProvisioningFile() {
       return failPartial('APIトークンの保存に失敗しました。初期設定からトークンを再入力してください');
     }
     applied.tokenSet = true;
-  }
-
-  if (applied.managed) {
-    try {
-      safeWriteFile(MANAGED_DEPLOYMENT_FILE, JSON.stringify({ version: 1, appliedAt: Date.now() }, null, 2));
-    } catch (err) {
-      // 目印が書けなくても配布自体は成立する（更新案内の文言が変わらないだけ）
-      console.warn('[Provisioning] 管理配布マーカーの保存に失敗:', err.message);
-    }
   }
 
   try {
@@ -1730,6 +1739,15 @@ function applyProvisioningFile() {
     }
   } catch (err) {
     return failPartial('初期設定のDB反映に失敗しました。初期設定から再設定してください');
+  }
+
+  if (applied.managed) {
+    try {
+      safeWriteFile(MANAGED_DEPLOYMENT_FILE, JSON.stringify({ version: 1, appliedAt: Date.now() }, null, 2));
+    } catch (err) {
+      // 目印が書けなくても配布自体は成立する（更新案内の文言が変わらないだけ）
+      console.warn('[Provisioning] 管理配布マーカーの保存に失敗:', err.message);
+    }
   }
 
   writeProvisioningResult(raw, true);
@@ -2725,10 +2743,11 @@ function commitPatientRows(rows, fileName = 'ODBC同期', { expectedSignature = 
       const plan = planPatientImport(rows, db);
       if (plan.updates.length || patientImportReceipt) {
         const saved = await processDbRequest('PATCH', 'tables/beds/bulk', JSON.stringify(plan.updates), false, null,
-          patientImportReceipt ? { patientImportReceipt } : {});
+          patientImportReceipt ? { patientImportReceipt: { ...patientImportReceipt, held: Boolean(plan.heldBeds?.length) } } : {});
         if (!saved?.success) throw Error(saved?.message || '患者情報を保存できませんでした');
       }
       const result = { success: true, count: plan.importedCount, clearCount: plan.clearCount,
+        heldBeds: plan.heldBeds, duplicateCount: plan.duplicateCount, heldCount: plan.heldCount,
         skipCount: plan.skipCount, overwrittenActiveBeds: plan.overwrittenActiveBeds,
         warning: plan.warning || '' };
       // A log failure must not claim that the already committed patient update failed.
@@ -2780,7 +2799,9 @@ async function importCSV(filePath, { force = false } = {}) {
       .some(item => item.key === receiptKey && item.digest === digest);
     if (!force && (hasReceipt(dbAtStart, receiptKey, digest) || (policy.action === 'skip' && durableReceipt))) {
       if (policy.action === 'skip') return { success: true, count: 0, skipped: true };
-      const cleanup = archiveScheduleFeedFile(filePath, { name: '患者取込' }, policy,
+      const held = dbAtStart.import_receipts?.some(r => r.key === receiptKey && r.digest === digest && r.held);
+      const cleanup = archiveScheduleFeedFile(filePath, { name: '患者取込' },
+        held && policy.action === 'delete' ? { ...policy, action: 'archive' } : policy,
         crypto.createHash('sha256').update(buffer).digest('hex'));
       return { success: true, count: 0, skipped: true, warning: cleanup.success ? '' : cleanup.message };
     }
@@ -2788,7 +2809,7 @@ async function importCSV(filePath, { force = false } = {}) {
     const encoding = isUtf8(buffer) ? 'utf-8' : (mapping.encoding || 'shift-jis');
     const decodedText = new TextDecoder(encoding).decode(buffer);
     const rows = await new Promise((resolve, reject) => {
-      const results = [], parser = csv();
+      const results = [], parser = csv({ strict: true });
       parser.on('data', row => {
         if (results.length >= MAX_CSV_ROWS) parser.destroy(Error(`CSVの行数が上限${MAX_CSV_ROWS}件を超えています`));
         else results.push(row);
@@ -2808,7 +2829,9 @@ async function importCSV(filePath, { force = false } = {}) {
       return result;
     }
     // Only a successful DB commit permits original-file cleanup.
-    const archived = archiveScheduleFeedFile(filePath, { name: '患者取込' }, policy, crypto.createHash('sha256').update(buffer).digest('hex'));
+    const cleanupPolicy = (result.heldCount || result.duplicateCount) && policy.action === 'delete'
+      ? { ...policy, action: 'archive' } : policy;
+    const archived = archiveScheduleFeedFile(filePath, { name: '患者取込' }, cleanupPolicy, crypto.createHash('sha256').update(buffer).digest('hex'));
     if (!archived.success) result.warning = [result.warning, archived.message].filter(Boolean).join(' ');
     mainWindow?.webContents.send('data-imported', { committed: true, fileName: path.basename(filePath), ...result });
     return result;
@@ -3707,6 +3730,11 @@ async function processDbRequest(method, url, bodyStr, isExternal = false, apiTok
       if (!Array.isArray(bulkData)) {
         return { success: false, message: 'Body must be an array for bulk updates' };
       }
+      const positions = new Map();
+      list.forEach((item, i) => {
+        const key = String(item.id);
+        if (!positions.has(key)) positions.set(key, i);
+      });
       const bulkTargetIds = new Set();
       for (const patchItem of bulkData) {
         const targetId = patchItem?.id;
@@ -3716,7 +3744,7 @@ async function processDbRequest(method, url, bodyStr, isExternal = false, apiTok
           return { success: false, conflict: true, message: '同じマスターを複数回更新する要求は処理できません。' };
         }
         bulkTargetIds.add(targetKey);
-        const existing = list.find(item => String(item.id) === targetKey);
+        const existing = list[positions.get(targetKey)];
         if (existing) {
           const revisionError = checkMasterRevision(table, existing, patchItem);
           if (revisionError) return revisionError;
@@ -3733,7 +3761,7 @@ async function processDbRequest(method, url, bodyStr, isExternal = false, apiTok
         const simulated = list.map(item => ({ ...item }));
         for (const patchItem of bulkData) {
           const targetId = patchItem.id;
-          const index = simulated.findIndex(x => String(x.id) === String(targetId));
+          const index = positions.get(String(targetId)) ?? -1;
           if (index === -1) continue;
           const before = simulated[index];
           const merged = { ...before, ...patchItem };
@@ -3758,7 +3786,7 @@ async function processDbRequest(method, url, bodyStr, isExternal = false, apiTok
         if (Object.prototype.hasOwnProperty.call(patchItem, '_occupancySource')) {
           delete patchItem._occupancySource;
         }
-        const index = list.findIndex(x => String(x.id) === String(targetId));
+        const index = positions.get(String(targetId)) ?? -1;
         if (index !== -1) {
           const beforeSnap = JSON.parse(JSON.stringify(list[index]));
           const revisionError = applyMasterRevision(table, list[index], patchItem);

@@ -51,6 +51,8 @@ function makeContext({ tokenResult = { success: true }, writeDbOk = true } = {})
   };
 
   const sandbox = {
+    ...require('../main-modules/terminal-settings'),
+    getTerminalSecretsPath: () => path.join(state.dir, 'secrets.json'),
     console: { log() {}, warn() {}, error() {} },
     fs,
     Date,
@@ -58,6 +60,7 @@ function makeContext({ tokenResult = { success: true }, writeDbOk = true } = {})
     Number,
     String,
     PROVISIONING_RESULT_FILE: path.join(state.dir, 'provisioning-result.json'),
+    TERMINAL_ROLE_FILE: path.join(state.dir, 'terminal_role.json'),
     PROVISIONING_FILE: state.provisioningFile,
     MANAGED_DEPLOYMENT_FILE: state.managedFile,
     normalizeShareMode: (v) => (v === 'client' || v === 'child' ? 'client' : 'parent'),
@@ -108,6 +111,8 @@ function makeRealRoleContext({ tokenResult = { success: true } } = {}) {
   };
 
   const sandbox = {
+    ...require('../main-modules/terminal-settings'),
+    getTerminalSecretsPath: () => path.join(state.dir, 'secrets.json'),
     console: { log() {}, warn() {}, error() {} },
     fs,
     process,
