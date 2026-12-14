@@ -17,8 +17,7 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
-const vm = require('vm');
-const { readRoot, extractByBraceEnd } = require('./lib/extract-source');
+const os = require('os');
 
 const ROOT = path.join(__dirname, '..');
 const NSH_RELATIVE_PATH = 'build/silent-provisioning.nsh';
@@ -88,10 +87,7 @@ function buildIndividualArgsJson({
   return out;
 }
 
-const mainSource = readRoot('main.js');
-const receiptFnSource = extractByBraceEnd(mainSource, 'function writeProvisioningResult(');
-const applyFnSource = extractByBraceEnd(mainSource, 'function applyProvisioningFile() {');
-assert(applyFnSource, 'applyProvisioningFile()の抽出に失敗しました(main.jsの構造が変わった可能性があります)');
+const { createProvisioning } = require('../main-modules/provisioning');
 
 function runApply(jsonText) {
   const state = { roleWrites: [], tokenWrites: [], deleted: false };
@@ -103,6 +99,8 @@ function runApply(jsonText) {
       unlinkSync: () => { state.deleted = true; },
     },
     Date, JSON, Number, String,
+    TERMINAL_ROLE_FILE: path.join(os.tmpdir(), 'tb-mock-role-' + process.pid),
+    getTerminalSecretsPath: () => path.join(os.tmpdir(), 'tb-mock-secrets-' + process.pid),
     PROVISIONING_FILE: 'dummy-path',
     PROVISIONING_RESULT_FILE: 'dummy-receipt-path',
     MANAGED_DEPLOYMENT_FILE: 'dummy-managed-path',
@@ -116,7 +114,7 @@ function runApply(jsonText) {
     getSettingRecord: () => undefined,
     appendAuditLog() {},
   };
-  const result = vm.runInNewContext(`${receiptFnSource}\n${applyFnSource}\napplyProvisioningFile()`, sandbox);
+  const result = createProvisioning(sandbox)();
   return { result, state };
 }
 

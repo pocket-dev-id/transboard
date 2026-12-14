@@ -18,6 +18,13 @@ const { readRoot, extractMethodBody, extractByBraceEnd } = require('./lib/extrac
   assert(source, 'Atomic connection save must exist');
   let role = { shareMode: 'parent', parentIp: '', terminalRole: 'ward', setupCompleted: true }, token = 'old-token';
   const save = vm.runInNewContext(source + '\nsaveTerminalConnection', {
+    validParent: require('../main-modules/terminal-settings').validParent,
+    getTerminalSecretsPath: () => 'memory',
+    safeWriteFile() {},
+    snapshotSettings() {
+      const original = token;
+      return { restore() { token = original; return true; } };
+    },
     readTerminalRole: () => role,
     getTerminalApiToken: () => ({ success: true, token }),
     setTerminalApiToken: t => { token = t; return { success: true }; },

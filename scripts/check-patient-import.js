@@ -28,4 +28,15 @@ assert.throws(() => planPatientImport([], db({mode:'snapshot',scopeWardIds:['w1'
 const protectedDb = db({mode:'snapshot',scopeWardIds:['w1'],clearUnlisted:true,maxClearPercent:100});
 protectedDb.transfer_events=[{bed_id:'b',current_status:'MOVING'}];
 assert(!planPatientImport(rows, protectedDb).updates.some(p=>p.id==='b'));
+const delta = db({ mode: 'delta' });
+assert.throws(() => planPatientImport([{ bed: '101', name: 'A' }], delta), /列/);
+assert.throws(() => planPatientImport([{ bed: '101', id: '', name: '' }], delta), /減少/);
+const duplicate = planPatientImport([...rows, { bed: '101', id: 'other', name: 'B' }], delta);
+assert.deepStrictEqual(duplicate.updates, []);
+assert.deepStrictEqual(duplicate.heldBeds, ['101']);
+const active = planPatientImport([...rows, { bed: '102', id: 'other', name: 'B' }], protectedDb);
+assert.deepStrictEqual(active.updates.map(item => item.id), ['a']);
+assert.deepStrictEqual(active.heldBeds, ['102']);
+assert.throws(() => planPatientImport([{ bed: '101', id: '', name: '' }],
+  db({ mode: 'snapshot', scopeWardIds: ['w1'], clearUnlisted: true, maxClearPercent: 50 })), /減少/);
 console.log('Patient import checks passed.');
