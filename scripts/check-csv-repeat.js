@@ -16,7 +16,7 @@ const receipts = require('../main-modules/import-receipts');
     let writes = 0;
     const db = {};
     const context = { fs,path,crypto,Readable,TextDecoder,structuredClone,console,
-      csv: require('csv-parser'), MAX_CSV_ROWS:100000, assertCsvFileSize:()=>{},
+      csv: require('csv-parser'), MAX_CSV_ROWS:100000, assertCsvFileSize:file=>fs.promises.stat(file),
       readDB:()=>JSON.parse(JSON.stringify(db)), writeDB:value=>{Object.assign(db,value);return true;}, isClientTerminal:()=>false,
       getJsonSetting:(value,id,fallback)=>id === 'import_retention_policy' ? (value.policy || fallback) : fallback,
       getPatientImportSignature:value=> value.signature || 'config', patientImportGeneration:0,

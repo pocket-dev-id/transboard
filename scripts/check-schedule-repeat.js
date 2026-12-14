@@ -15,10 +15,10 @@ const receipts = require('../main-modules/import-receipts');
     let db = {schedule_feeds:[feed],schedule_items:[]}, writes=0, client=false, fail=false, changeRole=false, partialArchive=false;
     const source = readRoot('main.js');
     const scan = vm.runInNewContext([
-      extractByBraceEnd(source,'function commitScheduleFeedImport('),
+      extractByBraceEnd(source,'async function commitScheduleFeedImport('),
       extractByBraceEnd(source,'async function scanAndImportScheduleFolder('),
       'scanAndImportScheduleFolder',
-    ].join('\n'), {fs,path,console:{...console,warn:()=>{}},...receipts,
+    ].join('\n'), {fs,path,setTimeout,console:{...console,warn:()=>{}},...receipts,
       readDB:()=> JSON.parse(JSON.stringify(db)),writeDB:value=> {db=value;writes++;return true;},
       isClientTerminal:()=>client,notifyScheduleImported:()=>{},
       archiveScheduleFeedFile:file=>{

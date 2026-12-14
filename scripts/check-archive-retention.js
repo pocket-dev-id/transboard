@@ -18,7 +18,7 @@ const { cleanArchive, getArchiveDirectory, countArchiveFiles } = require(moduleP
     const oldPatient = path.join(patientArchive, 'patient.csv'), oldFeed = path.join(feedArchive, 'feed.csv');
     fs.writeFileSync(oldPatient, 'patient'); fs.writeFileSync(oldFeed, 'schedule');
     fs.writeFileSync(path.join(dir, 'archive', 'legacy.csv'), 'legacy');
-    assert.strictEqual(countArchiveFiles(path.join(dir, 'archive')), 3, 'Archive status must include nested source directories and legacy files');
+    assert.strictEqual(await countArchiveFiles(path.join(dir, 'archive')), 3, 'Archive status must include nested source directories and legacy files');
     const staleArchive = new Date(Date.now() - 40 * 86400000);
     fs.utimesSync(oldPatient, staleArchive, staleArchive); fs.utimesSync(oldFeed, staleArchive, staleArchive);
     await cleanArchive(patientArchive, 30); await cleanArchive(feedArchive, 0);
