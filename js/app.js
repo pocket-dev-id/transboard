@@ -1375,6 +1375,7 @@ const App = {
       if (!banner) {
         banner = document.createElement('div');
         banner.id = 'connection-lost-banner';
+        banner.setAttribute('role', 'alert');
         document.body.appendChild(banner);
       }
       // 401（トークン不一致）はネットワーク断ではないため、原因が分かる文言に切り替える
@@ -2236,17 +2237,22 @@ const App = {
 
   // 同期時間・取り込み時間の表示制御
   async _applySyncTimeDisplay() {
+    // 同期時刻を非表示にした端末でも、前回値を含む場合は明示する。
+    const warning = document.getElementById('ward-sync-warning');
+    const message = this._syncPartial
+      ? '一部未同期　設定・予定の一部を取得できません。表示内容が古い可能性があります。'
+      : '';
+    if (warning && warning.textContent !== message) warning.textContent = message;
+
     const showSync = AppState.getSettingBool('show_sync_time', true);
     const syncDisp = document.getElementById('sync-time-display');
     if (syncDisp) {
       if (showSync) {
-        const d = new Date(AppState.lastUpdated || Date.now());
-        const timeStr = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
-        const partialLabel = this._syncPartial ? '（一部未同期）' : '';
-        syncDisp.innerHTML = `<i class="fas fa-sync-alt"></i> 最終同期: <strong style="font-family:'Roboto Mono', monospace;">${timeStr}</strong>${partialLabel}`;
-        syncDisp.title = this._syncPartial
-          ? '設定または予定データの一部を前回の取得結果から表示しています'
-          : '';
+        const d = AppState.lastUpdated ? new Date(AppState.lastUpdated) : null;
+        const timeStr = d ? [d.getHours(), d.getMinutes(), d.getSeconds()]
+          .map(value => String(value).padStart(2, '0')).join(':') : '未同期';
+        const label = this._syncPartial ? '最終受信（一部）' : '最終同期';
+        syncDisp.innerHTML = `<i class="fas fa-sync-alt"></i> ${label}: <strong>${timeStr}</strong>`;
         syncDisp.style.display = 'inline-block';
       } else {
         syncDisp.style.display = 'none';
@@ -2259,7 +2265,8 @@ const App = {
       if (showImport) {
         try {
           const logsRes = await API.getAll('import_logs');
-          const logs = logsRes.data || [];
+          if (logsRes?.success === false || !Array.isArray(logsRes?.data)) throw new Error('取り込み履歴を取得できません');
+          const logs = logsRes.data;
           const lastLog = logs.sort((a, b) => b.timestamp - a.timestamp)[0];
           if (lastLog) {
             const d = new Date(lastLog.timestamp);
@@ -2274,7 +2281,8 @@ const App = {
           }
         } catch (e) {
           console.error('[App] インポートログ取得エラー:', e);
-          importDisp.style.display = 'none';
+          importDisp.textContent = '最終取り込み: 取得できません';
+          importDisp.style.display = 'inline-block';
         }
       } else {
         importDisp.style.display = 'none';

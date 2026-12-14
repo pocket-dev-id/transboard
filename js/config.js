@@ -40,7 +40,7 @@ const CONFIG = {
   // ステータスカラーのデフォルト値（カラーピッカーの初期表示・リセット用）
   STATUS_DEFAULT_COLORS: {
     IN_BED: '#f8fafc', DEPART_REGISTERED: '#dbeafe', MOVING: '#ede9fe',
-    ARRIVED: '#e0f2fe', IN_EXAM: '#fefce8', NEARLY_DONE: '#fff7ed',
+    ARRIVED: '#e0f2fe', IN_EXAM: '#eff6ff', NEARLY_DONE: '#fff7ed',
     PICKUP_REQUIRED: '#fee2e2', RETURNED: '#f0fdf4', CANCELLED: '#f1f5f9',
   },
 

@@ -67,7 +67,8 @@
     <section id="page-ward-dashboard" class="page active">
 
       <!-- 最終更新・取り込み時間情報バー -->
-      <div id="sync-info-bar" style="display:flex;justify-content:space-between;min-height:16px;margin-bottom:2px;padding:0 2px;color:#718096;font-size:10px;gap:6px;flex-wrap:wrap;">
+      <div id="ward-sync-warning" role="status" aria-atomic="true"></div>
+      <div id="sync-info-bar">
         <span id="sync-time-display" style="display: none;"><i class="fas fa-sync-alt"></i> 最終同期: --:--:--</span>
         <span id="import-time-display" style="display: none;"><i class="fas fa-file-import"></i> 最終取り込み: 未取得</span>
         <span id="device-presence-display" class="device-presence-chip muted"><i class="fas fa-network-wired"></i> 接続端末: 確認中</span>
